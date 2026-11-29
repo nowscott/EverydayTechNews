@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, readSync, writeFileSync, readdirSync, rmSync, unlinkSync, lstatSync, existsSync, openSync, closeSync, fsyncSync, renameSync, copyFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readSync, statSync, writeFileSync, readdirSync, rmSync, unlinkSync, lstatSync, existsSync, openSync, closeSync, fsyncSync, renameSync, copyFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import * as tar from 'tar';
 import { JSONParser } from '@streamparser/json';
@@ -58,7 +58,15 @@ export class Store {
     this.objects = existsSync(this.root + '/archive-manifests/objects.json') ? read(this.root + '/archive-manifests/objects.json') : {};
     try {
       const state = this.root + '/durable/state.json';
-      const fast = this.mode.sqlitePrimary && existingDatabase && existsSync(state) && existsSync(this.root + '/durable/sqlite-primary.json');
+      // durable/sqlite-primary.json 是「这个根目录的 SQLite 已经是主状态」的声明，只在一次成功恢复之后写入。
+      // 一旦它存在，state.json 就只是快照：不能用一份比主库更旧的快照回灌，否则快照之后的账本
+      // （当日 calls、草稿状态、新抓取的文章）会被静默覆盖。CLI 子命令（status/report 等不带标记的调用）
+      // 同样受这条约束，只要主库 mtime 不早于快照就以 SQLite 为准。
+      const declared = existsSync(this.root + '/durable/sqlite-primary.json');
+      let fast = this.mode.sqlitePrimary && existingDatabase && existsSync(state) && declared;
+      if (!fast && !this.mode.sqlitePrimary && declared && existingDatabase && existsSync(state)) {
+        fast = statSync(database).mtimeMs >= statSync(state).mtimeMs;
+      }
       if (!fast && existsSync(state)) { this.restore(); this.markPrimary(); }
     } catch (error) { this.db.close(); throw error; }
   }

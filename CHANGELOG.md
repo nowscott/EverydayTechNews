@@ -1,5 +1,23 @@
 # 更新日志
 
+## news-engine-v2.7.40
+
+- **命令行只读查询不再覆盖当日账本**：`Store` 打开库时，如果根目录已声明 `durable/sqlite-primary.json`（该库就是以 SQLite 为准）且主库 mtime 不早于 `durable/state.json` 快照，就一律直接读 SQLite，不再拿旧快照回灌。此前不带 `--local-authority` 的 `status --data /data` 会被判成非主库、走 `restore()`，把当日已记账的调用、抓取与审稿响应整批覆盖成凌晨快照内容，属于可造成账本丢失的缺陷。
+- **整期审稿不再因一次超长审计整天归零**：`reviewEdition` 改为按覆盖范围降级的审稿阶梯。全量池（≤40 篇）在三次内仍报 `incomplete_edition_review` 时，依次换 20 篇、15 篇的小池重审一次；任一级通过即采用该级审计子集，只有被审过的文章才允许入刊，未过审的仍按 `edition_review_not_ready` 拒绝。这样既保留「整期一致性检查」这道关，又不会让一个 oversized 输入把整天判成 0 篇诊断刊。
+- **审稿失败留证据**：阶梯全部走完仍失败时写 `<data>/durable/edition-review-failures.json`（保留最近 60 条），记录当日池大小、每档结果与对应 `validation_error`，第二天不必再从 responses 里刨根因。轮次内只在「已知费用、覆盖不全」时降级重试；遇到未知费用、预算耗尽、窗口关闭等阻塞状态立即停手，不额外发请求。
+
+## ordinary-news-v2.7.40
+
+- 与四端同号；普通版无变化（本轮只修高级版引擎的存储守卫与整期审稿）。
+
+## nas-dashboard-v2.7.40
+
+- 与四端同号；看板无变化。
+
+## subscription-web-v2.7.40
+
+- 与四端同号；订阅网页无变化。
+
 ## ordinary-news-v2.7.39
 
 - 与四端同号；普通版无变化（本轮只修高级版镜像内自检脚本的文件权限）。
