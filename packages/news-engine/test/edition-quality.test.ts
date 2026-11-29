@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.ts';
 import { atomic, policy, pyjson, digest } from '../src/core.ts';
@@ -146,11 +146,12 @@ test('malformed known-cost edition responses get at most three attempts; budget 
   }) as typeof fetch};
   try {
     for(let i=0;i<5;i++) await reviewEdition(store,records(),policy(),deadline,undefined,deps);
-    assert.equal(posts,3);assert.equal(checkedEdition(store,records(),deadline).length,0);
+    // 大盘 3 次 + 两档小池各 1 次（每档每天一次性上限），总计 5 次，不随 tick 增长。
+    assert.equal(posts,5);assert.equal(checkedEdition(store,records(),deadline).length,0);
     store.run('INSERT INTO calls(day,job,reserved,status) VALUES (?,?,?,?)','2026-10-20','unknown-budget',2,'reserved');
     const changed=records();changed[0].result.summary='不同的待审稿件';
     assert.equal((await reviewEdition(store,changed,policy(),deadline,undefined,deps)).status,'budget_exhausted');
-    assert.equal(posts,3);
+    assert.equal(posts,5);
   } finally {store.db.close();rmSync(root,{recursive:true,force:true});}
 });
 
@@ -161,4 +162,41 @@ test('restored body metadata does not change edition identity; body changes do',
   assert.equal(editionReviewKey(restored, p), key);
   restored.articles[0].text += '正文变化';
   assert.notEqual(editionReviewKey(restored, p), key);
+});
+
+test('edition audit degrades to a smaller covered pool instead of failing the whole edition', async () => {
+  const root=mkdtempSync(tmpdir()+'/edition-ladder-');const store=new Store(root);atomic(root+'/trial.json',{schema_version:1,mode:'internal_test',enabled:true,model_enabled:true,production_enabled:false,start:'2026-10-19',days:7,expires_at:'2026-10-26T00:00:00+08:00',allowed_recipient:'nowscott@qq.com',daily_budget_cny:2});
+  const rows=records(); const prices=policy(); let posts=0;
+  try {
+    const deps={now:()=>clock,verify:async()=>true,token:'test-token',fetcher:(async (_url:any,options:any)=>{
+      posts++;const input=JSON.parse(JSON.parse(options.body).messages[1].content);const ids=input.articles.map((a:any)=>a.id);
+      if(ids.length>15)ids.pop(); // 大盘一次审不完：模拟模型只回部分 id 的稳定失败
+      return Response.json({usage:{prompt_tokens:100,completion_tokens:100},choices:[{finish_reason:'stop',message:{content:JSON.stringify({checked_ids:ids,exclusions:[]})}}]});
+    }) as typeof fetch};
+    const result=await reviewEdition(store,rows,prices,deadline,undefined,deps);
+    assert.equal(result.status,'edition_reviewed');
+    assert.deepEqual(result.audit_ladder.map((r:any)=>[r.size,r.status]),[[rows.length,'edition_review_pending'],[20,'edition_review_pending'],[15,'edition_reviewed']]);
+    assert.equal(posts,5);
+    assert.equal(JSON.parse(store.one("SELECT data FROM meta WHERE key='edition_review'")!.data).members.length,15);
+    assert.equal(checkedEdition(store,rows,deadline).length,15);
+    assert.equal(rows.length>20,true); // 池子确实大于最大审计批
+  } finally {store.db.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('exhausted edition audit ladder leaves a durable diagnosis file', async () => {
+  const root=mkdtempSync(tmpdir()+'/edition-ladder-fail-');const store=new Store(root);atomic(root+'/trial.json',{schema_version:1,mode:'internal_test',enabled:true,model_enabled:true,production_enabled:false,start:'2026-10-19',days:7,expires_at:'2026-10-26T00:00:00+08:00',allowed_recipient:'nowscott@qq.com',daily_budget_cny:2});
+  const rows=records(); const prices=policy(); let posts=0;
+  try {
+    const deps={now:()=>clock,verify:async()=>true,token:'test-token',fetcher:(async (_url:any,options:any)=>{
+      posts++;const input=JSON.parse(JSON.parse(options.body).messages[1].content);const ids=input.articles.map((a:any)=>a.id);ids.pop();
+      return Response.json({usage:{prompt_tokens:100,completion_tokens:100},choices:[{finish_reason:'stop',message:{content:JSON.stringify({checked_ids:ids,exclusions:[]})}}]});
+    }) as typeof fetch};
+    const result=await reviewEdition(store,rows,prices,deadline,undefined,deps);
+    assert.equal(result.status,'edition_review_pending');
+    assert.equal(posts,5);
+    const saved=JSON.parse(readFileSync(root+'/durable/edition-review-failures.json','utf8'));
+    assert.equal(saved.length,1); assert.equal(saved[0].pool,rows.length);
+    assert.deepEqual(saved[0].ladder.map((r:any)=>r.size),[rows.length,20,15]);
+    assert.ok(saved[0].errors.every((e:any)=>e.validation_error==='incomplete_edition_review'));
+  } finally {store.db.close();rmSync(root,{recursive:true,force:true});}
 });

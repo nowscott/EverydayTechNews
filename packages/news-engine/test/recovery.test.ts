@@ -518,6 +518,19 @@ test('manual makeup has its own daily identity and leaves the scheduled issue in
   } finally { close(); }
 });
 
+test('a declared sqlite-primary root never rolls back to the older nightly snapshot', () => {
+  const { store, root, close } = setup();
+  let reopened: Store | undefined;
+  try {
+    store.checkpoint();
+    atomic(root + '/durable/sqlite-primary.json', { schema_version: 1, kind: 'sqlite_primary', at: stamp(), state_bytes: 0 });
+    store.run('INSERT INTO calls(id,day,job,reserved,cost,status) VALUES (?,?,?,?,?,?)', 9999, '2026-10-18', 'live-only', 0, 0, 'response_received');
+    // 模拟 CLI 子命令（不带 localAuthority / sqlitePrimary 标记）打开同一个根目录。
+    reopened = new Store(root);
+    assert.equal(reopened.one('SELECT COUNT(*) n FROM calls WHERE id=9999')!.n, 1);
+  } finally { reopened?.db.close(); close(); }
+});
+
 test('legacy human-review drafts migrate durably to automatic review without approving them', () => {
   const { store, root, key, close } = setup();
   try {
