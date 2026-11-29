@@ -9,7 +9,7 @@ import { reviewDraft, reviewSampleDraft, prepareRevision } from '../src/review.t
 import { cacheKey, paidRequest } from '../src/model.ts';
 import { morningTick, morningTime } from '../src/morning.ts';
 import { due, refreshDeliveryIssue, reportTrial } from '../src/pool.ts';
-import { freezeIssue, sendOnce } from '../src/mail.ts';
+import { buildEmail, freezeIssue, sendOnce } from '../src/mail.ts';
 import { premiumSubscribers, authorizedTestRecipient, internalTestSubscribers } from '../src/subscribers.ts';
 
 const text = '公司表示新模型计划在中国测试，预计速度提升20%，尚未独立验证。'.repeat(10);
@@ -128,6 +128,17 @@ test('late revision preserves parent and removes expired stories without a model
     assert.equal(revision.articles.length, 0); assert.equal(store.all('SELECT * FROM calls').length, 0);
     assert.equal(JSON.parse(readFileSync(store.root + '/issues/test-2026-10-19/edition.json', 'utf8')).articles.length, 1);
   } finally { close(); }
+});
+test('sent content has no test labels; dry-run and production share the same body', () => {
+  const p = policy();
+  const result = { ...draft, uncertainties: [], generated_at: '2026-10-19T05:35:00+08:00',
+    ai_review: { key: reviewKey(a, draft, p), reviewed_at: '2026-10-19T05:36:00+08:00', result: good() } };
+  const [html, plain] = buildEmail({ collection_cutoff: '2026-10-19T06:15:00+08:00', mode: 'current_24h_sample' }, [{ article: a, result }]);
+  const [normal, normalPlain] = buildEmail({ collection_cutoff: '2026-10-19T06:15:00+08:00', mode: 'daily_24h' }, [{ article: a, result }]);
+  assert.equal(html, normal); assert.equal(plain, normalPlain);
+  assert.ok(!/【测试】|测试刊|内部试刊|测试邮件|未达到可收费标准/.test(html + plain));
+  assert.ok(plain.startsWith('每日科技早报｜2026.10.19'));
+  assert.ok(plain.includes('AI编写及自动校验'));
 });
 const env = { NOTION_API_KEY: 'test', NOTION_DATA_SOURCE_ID: 'synthetic' };
 function subscriber(email: string, status = '正常', premium = true): Row { return { properties: { Email: { email }, 状态: { select: { name: status } }, 高级订阅: { checkbox: premium } } }; }

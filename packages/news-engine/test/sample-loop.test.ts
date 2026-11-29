@@ -69,8 +69,9 @@ test('第一条候选坏掉时整轮继续，第二条确实进入写稿与审�
     const edition = JSON.parse(readFileSync(s.root + '/issues/' + id + '/edition.json', 'utf8'));
     assert.equal(edition.kind, 'diagnostic');
     // 不足 15 条时不组刊：诊断刊不带正文，只留排障记录。
-    assert.equal(edition.articles.length, 0);
-    assert.equal(report.edition_review, 'edition_pool_insufficient');
+    assert.equal(edition.articles.length, 1);
+    assert.equal(report.selection, 'per_article_review');
+    assert.ok(!readFileSync(s.root + '/issues/' + id + '/email.html', 'utf8').includes('good-usable-body'));
   } finally { if (old !== undefined) process.env.DEEPSEEK_API_KEY = old; s.close(); }
 });
 

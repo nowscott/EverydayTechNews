@@ -1,9 +1,8 @@
-import { reviewEdition, checkedEdition, editionExclusions } from './edition-review.ts';
 import { mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { Store, files } from './store.ts';
 import { atomic, read, pyjson, digest, policy, trial, active, stamp, day, localParts, at, trialDeadline, RECIPIENT, type Row } from './core.ts';
 import { preferences, VERSION } from './ranking.ts';
-import { duplicate, select } from './editor.ts';
+import { duplicate, select, editionOrder } from './editor.ts';
 import { pricingDeadline, cacheKey, paidRequest, validate, inspectRules, gate, type PaidDependencies } from './model.ts';
 import { fetchSource, mapLimit, SOURCES } from './sources.ts';
 import { contentAdmission } from './content-admission.ts';
@@ -47,7 +46,7 @@ export function candidates(store: Store, cutoff: string, target = Number.MAX_SAF
     if (matches.length) { a.prior_versions = matches.map(x => ({ url: x.url, fingerprint: x.content_fingerprint })); a.prior_evidence = matches.map(x => observed.find(old => old.content_fingerprint === x.content_fingerprint)).filter(x => x && x.text && !x.evidence_expired_or_missing); a.update_review_required = true; }
     a.output_schema = 'dual-2';
     const job = store.one('SELECT result FROM jobs WHERE key=?', cacheKey(a, policy()));
-    if (job?.result && !editionExclusions(store, [{ article: a, result: JSON.parse(job.result) }], cutoff, reasons).length) continue;
+    if (job?.result && !isApproved(a, JSON.parse(job.result), policy(), cutoff)) continue;
     articles.push(a);
   }
   const [chosen, rejected] = select(articles, cutoff, false, target, minimum); const approved: Row[] = [];
@@ -68,10 +67,6 @@ export function writingWindow(now = new Date()): [string, string] {
 export function writingOrder(articles: Row[]): Row[] {
   const first = limitDomains(articles); const selected = new Set(first.map(a => a.id + '\0' + a.content_fingerprint));
   return [...first, ...articles.filter(a => !selected.has(a.id + '\0' + a.content_fingerprint))];
-}
-export function shouldAuditPool(count: number, deadline: string, now = Date.now()): boolean {
-  return count >= Number(preferences().edition_minimum)
-    && (count >= Number(preferences().candidate_target) || now >= Date.parse(deadline) - 8 * 60000);
 }
 export function attemptedVersions(store: Store, date = day()): Set<string> {
   return new Set(store.all('SELECT DISTINCT c.job,j.article FROM calls c LEFT JOIN jobs j ON j.key=c.job WHERE c.day=?', date)
@@ -136,16 +131,14 @@ export async function enrich(store: Store): Promise<Row> {
   const target = Number(preferences().candidate_target);
   const clock = localParts(new Date());
   const batchSize = clock.hour >= 4 && clock.hour < 7 ? Math.max(8, Number(preferences().batch_size)) : Number(preferences().batch_size);
-  const audit = shouldAuditPool(completed.length, deadline)
-    ? await reviewEdition(store, completed, p, deadline) : { calls: 0 };
   const ready = recordsReady(store, eligible, deadline, []);
   // 待审核 = 已有草稿但尚未通过审核的候选；可出刊 = 已通过审核且受栏目/来源配额约束的条数。零调用时也能说明卡在哪。
   const counts = () => ({ pending_review: eligible.filter(a => {
     const job = store.one('SELECT result FROM jobs WHERE key=?', cacheKey(a, p)); if (!job?.result) return false;
     try { return !isApproved(a, JSON.parse(job.result as string), p, deadline); } catch { return false; }
   }).length, publishable: recordsReady(store, eligible, deadline, []).length });
-  if (completed.length >= target && ready.length >= Number(preferences().edition_maximum)) return { status: 'ready_pool_sufficient', candidates_ready: completed.length, ready: ready.length, calls: audit.calls, ...counts() };
-  let reviewCalls = audit.calls;
+  if (completed.length >= target && ready.length >= Number(preferences().edition_maximum)) return { status: 'ready_pool_sufficient', candidates_ready: completed.length, ready: ready.length, calls: 0, ...counts() };
+  let reviewCalls = 0;
   for (const a of eligible) {
     if (publisherCapacityReached(a, recordsReady(store, eligible, deadline, [], false), 3)) continue;
     const job = store.one('SELECT * FROM jobs WHERE key=?', cacheKey(a, p));
@@ -208,8 +201,8 @@ function recordsReady(store: Store, articles: Row[], deadline: string, rejected:
     if (exclusion) { rejected.push({ id: a.id, ...exclusion }); continue; }
     a.domain = analyzeDomain(a).primary; a.job_key = key; records.push({ article: a, result: g, status: job.status, calls: store.all('SELECT * FROM calls WHERE job=?', key), ai_review: 'passed' });
   }
-  const usable = editionExclusions(store, records, deadline, rejected);
-  return restrictDomains ? checkedEdition(store, usable, deadline, rejected) : usable;
+  // 逐条审稿已由 reviewDraft 完成：这里只做入刊挑选（栏目/来源配额）与排序，不再做整期二次审稿。
+  return restrictDomains ? limitDomains(editionOrder(records, deadline), rejected) : records;
 }
 export function publisherDraftCapacityReached(store: Store, a: Row, articles: Row[], deadline: string): boolean {
   const p = policy();
@@ -226,7 +219,7 @@ export function publisherDraftCapacityReached(store: Store, a: Row, articles: Ro
     if (review?.status === 'uncertain_requires_review' || review?.status === 'failed_validation_review' && review.attempts >= p.max_attempts) return false;
     return !store.one('SELECT id FROM calls WHERE job=? AND cost IS NULL', key);
   });
-  return publisherCapacityReached(a, editionExclusions(store, drafts, deadline), 3);
+  return publisherCapacityReached(a, drafts, 3);
 }
 export function compose(store: Store, now = new Date()) {
   const config = trial(store.root); if (!active(config, now)) return { status: 'trial_disabled_or_expired' };
@@ -241,7 +234,7 @@ export function compose(store: Store, now = new Date()) {
     const fallbackRecords = recordsReady(store, fallbackChosen, deadline, fallbackRejected);
     if (fallbackRecords.length > records.length) { records = fallbackRecords; rejectedByFloor = fallbackRejected; editorialFloor = 55; degradedEditorialFloor = true; }
   }
-  const issue = { id, pool_edition: true, quality_policy: 'fidelity-1', edition_quality_policy: 'edition-consistency-1', mode: 'daily_24h', selection_window: 'rolling_24h', collection_window_start: writingWindow(now)[1], reuse_previous_day_samples: !!preferences().reuse_previous_day_samples, collection_cutoff: cutoff, generation_cutoff: deadline, frozen_at: stamp(now), articles: records.map(r => r.article), rejected: rejectedByFloor, editorial_floor: editorialFloor, degraded_editorial_floor: degradedEditorialFloor,
+  const issue = { id, pool_edition: true, quality_policy: 'fidelity-1', edition_quality_policy: 'per-article-review-1', mode: 'daily_24h', selection_window: 'rolling_24h', collection_window_start: writingWindow(now)[1], reuse_previous_day_samples: !!preferences().reuse_previous_day_samples, collection_cutoff: cutoff, generation_cutoff: deadline, frozen_at: stamp(now), articles: records.map(r => r.article), rejected: rejectedByFloor, editorial_floor: editorialFloor, degraded_editorial_floor: degradedEditorialFloor,
     source_health: status(store).sources, shortfall: Math.max(0, Number(preferences().edition_minimum) - records.length), editorial_policy: preferences().domain_policy, source_policy: preferences().source_policy, ai_review: 'passed', kind: records.length >= Number(preferences().edition_minimum) ? 'newsletter' : 'diagnostic', sendable_count: 0, engine: 'typescript' };
   return freezeIssue(store, issue, records);
 }
@@ -268,12 +261,8 @@ export async function launchSample(store: Store, revision: SampleRevision = 'ini
   const permit = { mode: 'internal_test_anytime', issue_id: spec.id, expires_at: spec.generation_cutoff }; const attempted = attemptedVersions(store);
   const callsBefore = store.one('SELECT COUNT(*) n FROM calls')!.n;
   const report: Row = { sample: spec.id, revision, started_at: stamp(), scanned: 0, admitted: 0, skipped: {}, drafts: 0, reviewed: 0,
-    approved: 0, edition_review: 'edition_pool_insufficient', stop: null, terminal: null };
+    approved: 0, selection: 'per_article_review', stop: null, terminal: null };
   const skip = (reason: string) => { report.skipped[reason] = (report.skipped[reason] ?? 0) + 1; };
-  const initialPool = recordsReady(store, spec.articles, spec.generation_cutoff, [], false);
-  if (shouldAuditPool(initialPool.length, spec.generation_cutoff)) {
-    const audit = await reviewEdition(store, initialPool, p, spec.generation_cutoff, permit, deps); report.edition_review = audit.status;
-  }
   for (const a of spec.articles) {
     report.scanned++;
     // 全局阻断（预算、凭据、规则、许可）之后不再发起任何新请求，但候选循环继续记录跳过原因。
@@ -319,16 +308,9 @@ export async function launchSample(store: Store, revision: SampleRevision = 'ini
       }
     }
     const pool = recordsReady(store, spec.articles, spec.generation_cutoff, [], false);
-    if (shouldAuditPool(pool.length, spec.generation_cutoff)) {
-      const audit = await reviewEdition(store, pool, p, spec.generation_cutoff, permit, deps); report.edition_review = audit.status;
-      if (GLOBAL_BLOCKS.includes(audit.status)) report.stop = { stage: 'edition_review', reason: audit.status };
-    }
     console.log(JSON.stringify({ stage: 'launch_progress', sample: spec.id, candidates_ready: pool.length,
       ready: recordsReady(store, spec.articles, spec.generation_cutoff, []).length, attempted_versions: attempted.size }));
   }
-  const finalAudit = await reviewEdition(store, recordsReady(store, spec.articles, spec.generation_cutoff, [], false), p, spec.generation_cutoff, permit, deps);
-  report.edition_review = finalAudit.status;
-  if (GLOBAL_BLOCKS.includes(finalAudit.status) && !report.stop) report.stop = { stage: 'edition_review', reason: finalAudit.status };
   const records = recordsReady(store, spec.articles, spec.generation_cutoff, spec.rejected);
   report.articles = records.length; report.shortfall = Math.max(0, Number(preferences().edition_minimum) - records.length);
   report.model_requests = store.one('SELECT COUNT(*) n FROM calls')!.n - callsBefore;
@@ -337,8 +319,8 @@ export async function launchSample(store: Store, revision: SampleRevision = 'ini
     : records.length >= Number(preferences().edition_minimum) ? 'newsletter_frozen' : 'insufficient_content');
   atomic(store.root + '/durable/sample-reports/' + spec.id + '.json', report);
   console.log(JSON.stringify({ stage: 'launch_report', ...report }));
-  const issue = { ...spec, quality_policy: 'fidelity-1', edition_quality_policy: 'edition-consistency-1', articles: records.map(r => r.article), shortfall: Math.max(0, Number(preferences().edition_minimum) - records.length),
-    editorial_policy: preferences().domain_policy, source_policy: preferences().source_policy, ai_review: report.edition_review === 'edition_reviewed' ? 'passed' : report.edition_review,
+  const issue = { ...spec, quality_policy: 'fidelity-1', edition_quality_policy: 'per-article-review-1', articles: records.map(r => r.article), shortfall: Math.max(0, Number(preferences().edition_minimum) - records.length),
+    editorial_policy: preferences().domain_policy, source_policy: preferences().source_policy, ai_review: 'passed',
     is_trial_day: false, kind: records.length >= Number(preferences().edition_minimum) ? 'newsletter' : 'diagnostic', engine: 'typescript' };
   return freezeIssue(store, issue, records);
 }

@@ -30,6 +30,17 @@ export function evidencePriority(a: Row): number {
   return (a.content_status === 'usable_excerpt' ? 100 : 0) + (a.content_origin === 'hn_show_original_post' ? 0 : /official|官方/.test(a.source_name ?? '') ? 20 : 0)
     + Math.min(10, Math.floor(Array.from(a.text ?? '').length / 500));
 }
+/**
+ * 入刊排序：逐条过审的稿子按新闻价值评分从高到低排，同分取更新发布的，再按 id 稳定收尾。
+ * 只影响顺序，不改变谁入刊；入刊集合由 limitDomains 的栏目/来源配额决定。
+ */
+export function editionOrder(records: Row[], cutoff: string): Row[] {
+  const score = (record: Row) => evaluate(record.article as Article, cutoff, preferences()).score;
+  return records.slice().sort((x, y) => score(y) - score(x)
+    || compareText(y.article.published_at ?? '', x.article.published_at ?? '')
+    || compareText(x.article.id, y.article.id));
+}
+
 export function duplicate(a: Row, b: Row): boolean {
   if (a.url && a.url === b.url || a.content_fingerprint && a.content_fingerprint === b.content_fingerprint) return true;
   if (eventIdentity(a) && eventIdentity(a) === eventIdentity(b)) return true;
