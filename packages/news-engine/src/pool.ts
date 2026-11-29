@@ -45,8 +45,7 @@ export function candidates(store: Store, cutoff: string, target = Number.MAX_SAF
     if (matches.some(x => a.content_fingerprint === x.content_fingerprint)) { reasons.push({ id: a.id, content_fingerprint:a.content_fingerprint, reason: 'already_sent_unchanged' }); continue; }
     if (matches.length) { a.prior_versions = matches.map(x => ({ url: x.url, fingerprint: x.content_fingerprint })); a.prior_evidence = matches.map(x => observed.find(old => old.content_fingerprint === x.content_fingerprint)).filter(x => x && x.text && !x.evidence_expired_or_missing); a.update_review_required = true; }
     a.output_schema = 'dual-2';
-    const job = store.one('SELECT result FROM jobs WHERE key=?', cacheKey(a, policy()));
-    if (job?.result && !isApproved(a, JSON.parse(job.result), policy(), cutoff)) continue;
+    // 已有未过审草稿的文章必须继续留在候选池：它等待的是逐条审核，不是被过滤掉。
     articles.push(a);
   }
   const [chosen, rejected] = select(articles, cutoff, false, target, minimum); const approved: Row[] = [];

@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.ts';
 import { morningStep } from '../src/morning.ts';
-import { atomic, RECIPIENT } from '../src/core.ts';
+import { atomic, RECIPIENT, digest, pyjson, policy } from '../src/core.ts';
+import { candidates } from '../src/pool.ts';
+import { cacheKey } from '../src/model.ts';
 
 function setup() {
   const root = mkdtempSync(tmpdir() + '/morning-step-');
@@ -78,4 +80,20 @@ test('写稿抛异常也留下受控错误码，再把错误交给上层', async
   const record = JSON.parse(readFileSync(s.root + '/durable/mornings/2026-11-25-enrichment.json', 'utf8'));
   assert.equal(record.status, 'enrich_error'); assert.equal(record.error_code, 'paid_transport_requires_authoritative_checkpoint');
   s.close();
+});
+
+test('已有未过审草稿的候选仍留在候选池，等待逐条审核而不是被过滤', () => {
+  const s = setup();
+  try {
+    const text = '公司正式发布新一代大模型，参数规模与推理速度均有提升，并在多个基准测试中公布结果。'.repeat(12);
+    const article = { id: 'pending-draft', title: '大模型正式发布，推理速度提升', text, url: 'https://example.org/pending-draft', source: 'github', source_name: 'GitHub',
+      content_fingerprint: digest(text), content_status: 'usable_excerpt', original_article_published_at: '2026-10-19T04:00:00+08:00',
+      published_time_kind: 'article_published', published_at: '2026-10-19T04:00:00+08:00', fetched_at: '2026-10-19T04:05:00+08:00' };
+    s.store.run('INSERT INTO articles VALUES (?,?,?)', article.id, 'version-1', pyjson(article));
+    s.store.run('INSERT INTO observations VALUES (?,?,?,?)', article.id, article.content_fingerprint, '2026-10-19T04:05:00+08:00', 'feed-1');
+    const draft = { title: '中文标题', summary: '摘要', short_summary: '短摘要', points: [], why: '', uncertainties: [], claims: [], generated_at: '2026-10-19T05:10:00+08:00' };
+    s.store.run('INSERT INTO jobs VALUES (?,?,?,?,?)', cacheKey(article, policy()), pyjson(article), 'pending_ai_review', pyjson(draft), 1);
+    const [selected, rejected] = candidates(s.store, '2026-10-19T06:15:00+08:00', Number.MAX_SAFE_INTEGER);
+    assert.ok(selected.some(a => a.id === article.id), '待审核草稿必须继续可被 enrich 看到: ' + JSON.stringify(rejected.filter(r => r.id === article.id)));
+  } finally { s.close(); }
 });
