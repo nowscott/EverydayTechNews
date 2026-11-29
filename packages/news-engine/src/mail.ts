@@ -1,6 +1,6 @@
-import { checkedEdition } from './edition-review.ts';
 import { VERSION } from './ranking.ts';
 import { limitDomains } from './editorial-policy.ts';
+import { editionOrder } from './editor.ts';
 import nodemailer from 'nodemailer';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { Store, files } from './store.ts';
@@ -15,8 +15,9 @@ export function buildEmail(issue: Row, records: Row[]): [string, string] {
   const shown = records.filter(r => r.result).slice(0, 20); const date = issue.collection_cutoff.slice(0, 10).replaceAll('-', '.');
   const sources = new Set(shown.map(r => r.article.source)).size;
   const minutes = Math.max(1, Math.round(shown.reduce((n, r) => n + codepoints(r.result.summary), 0) / 350));
-  const notice = (issue.mode === 'manual_makeup_24h' ? '今日人工授权补发 · 最近24小时内容。' : '') + '测试邮件，仅供指定邮箱阅读。AI编写及自动校验，原始来源未经独立核实。';
-  const plain = [`【测试】每日科技早报｜${date}`, notice, `${shown.length} 条科技动态 · AI编写及自动校验`, `采集截止：${issue.collection_cutoff} 上海时间`, `本期 ${shown.length} 条 / ${sources} 个来源 / 约 ${minutes} 分钟`, '今日速览'];
+  // 发送内容不再带任何测试字样：试运行与正式使用同一份文案和版式，仅收件人不同。
+  const notice = 'AI编写及自动校验，原始来源未经独立核实。';
+  const plain = [`每日科技早报｜${date}`, notice, `${shown.length} 条科技动态 · AI编写及自动校验`, `采集截止：${issue.collection_cutoff} 上海时间`, `本期 ${shown.length} 条 / ${sources} 个来源 / 约 ${minutes} 分钟`, '今日速览'];
   const toc = shown.map((r, i) => { plain.push(`${String(i + 1).padStart(2, '0')}. ${r.result.title}`); return `<tr><td style="width:28px;color:#829177;font-size:12px;vertical-align:top;padding:7px 0">${String(i + 1).padStart(2, '0')}</td><td style="padding:6px 0;font-size:14px;line-height:1.65"><a href="${escape(r.article.url)}" style="color:#20251f;text-decoration:none">${escape(r.result.title)}</a></td></tr>`; }).join('');
   const blocks = shown.map((r, i) => {
     const a = r.article; const g = r.result; validate(g, a);
@@ -31,19 +32,14 @@ export function buildEmail(issue: Row, records: Row[]): [string, string] {
   }).join('');
   const health = issue.source_health?.sources ?? [];
   const coverage = health.length ? `采集状态：${health.filter((s: Row) => s.ok).length}/${health.length} 路可用；${health.reduce((n: number, s: Row) => n + (s.discovery_only ?? 0), 0)} 条仅供发现线索，不据此补写正文。` : '采集范围有限，来源健康详情见内部审阅记录。';
-  plain.push('', coverage, '来源范围有限，企业自述未经独立核实。模型处理及后续分发用途条件仍需核实。', '当前仅允许发送到已指定的测试邮箱；请勿转发为正式简报。');
-  const doc = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>【测试】每日科技早报</title><style>@media only screen and (max-width:520px){.outer{padding:0!important}.pad{padding-left:23px!important;padding-right:23px!important}.hero{font-size:34px!important}.card{border:0!important}}</style></head><body style="margin:0;background:#edf0e9;font-family:'Songti SC','Noto Serif CJK SC','Source Han Serif SC','STSong','SimSun',Georgia,'Times New Roman',serif;color:#172016;-webkit-text-size-adjust:100%"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td class="outer" align="center" style="padding:28px 12px"><table role="presentation" class="card" width="680" cellspacing="0" cellpadding="0" style="width:100%;max-width:680px;background:#fff;border:1px solid #e1e6dc;border-collapse:collapse"><tr><td class="pad" style="padding:25px 36px 0;border-top:7px solid #182719"><table role="presentation" width="100%"><tr><td style="font-size:11px;font-weight:800;letter-spacing:2px">EVERYDAY TECH NEWS</td><td align="right" style="font-size:11px;color:#65715d">${date}</td></tr></table></td></tr><tr><td class="pad" style="padding:34px 36px 26px"><p><span style="background:#d7f783;padding:6px 10px;font-size:11px;font-weight:800">MORNING BRIEF / 测试刊</span></p><h1 class="hero" style="margin:0;font-size:42px;line-height:1.25;letter-spacing:-1.5px">早上好，<br>科技世界有新消息。</h1><p style="color:#66715e;font-size:13px;line-height:1.8">${shown.length} 条科技动态 / ${sources} 个来源 / 约 ${minutes} 分钟</p></td></tr><tr><td class="pad" style="padding:0 36px 26px"><table role="presentation" width="100%" style="background:#f6f7f1;border-left:3px solid #b8d66b"><tr><td style="padding:12px 15px;font-size:12px;line-height:1.8;color:#637054"><strong>【测试】${issue.mode === 'manual_makeup_24h' ? '最近24小时 · 今日补发' : issue.mode === 'current_24h_sample' ? '最近24小时 · TS新选题测试加刊' : '最近24小时早报'}</strong><br>${notice}<br>${shown.length} 条科技动态 · AI编写及自动校验<br>采集截止：${escape(issue.collection_cutoff.slice(5, 10).replace('-', '月'))}日 ${escape(issue.collection_cutoff.slice(11, 16))}（上海时间）</td></tr></table></td></tr><tr><td class="pad" style="padding:0 36px 22px"><div style="border-top:2px solid #1a2718;padding-top:18px"><h2 style="font-size:15px">今日速览 / AT A GLANCE</h2><table role="presentation" width="100%" cellspacing="0" cellpadding="0">${toc}</table></div></td></tr>${blocks}<tr><td class="pad" style="padding:8px 36px 32px;font-size:12px;line-height:1.9;color:#7b8374">${escape(coverage)}<br>来源范围有限，企业自述未经独立核实。<br>模型处理与后续分发用途条件仍需核实。</td></tr><tr><td class="pad" style="padding:24px 36px;background:#172719;color:#dce4d4;font-size:11px;line-height:1.9"><strong>EVERYDAY TECH NEWS · 内部试刊</strong><br>测试邮件，仅供指定邮箱审阅。请勿作为正式简报转发。<br>版式版本 morning-4-pool-ts-serif · 未达到可收费标准</td></tr></table></td></tr></table></body></html>`;
+  plain.push('', coverage, '来源范围有限，企业自述未经独立核实。模型处理及后续分发用途条件仍需核实。');
+  const doc = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>每日科技早报</title><style>@media only screen and (max-width:520px){.outer{padding:0!important}.pad{padding-left:23px!important;padding-right:23px!important}.hero{font-size:34px!important}.card{border:0!important}}</style></head><body style="margin:0;background:#edf0e9;font-family:'Songti SC','Noto Serif CJK SC','Source Han Serif SC','STSong','SimSun',Georgia,'Times New Roman',serif;color:#172016;-webkit-text-size-adjust:100%"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td class="outer" align="center" style="padding:28px 12px"><table role="presentation" class="card" width="680" cellspacing="0" cellpadding="0" style="width:100%;max-width:680px;background:#fff;border:1px solid #e1e6dc;border-collapse:collapse"><tr><td class="pad" style="padding:25px 36px 0;border-top:7px solid #182719"><table role="presentation" width="100%"><tr><td style="font-size:11px;font-weight:800;letter-spacing:2px">EVERYDAY TECH NEWS</td><td align="right" style="font-size:11px;color:#65715d">${date}</td></tr></table></td></tr><tr><td class="pad" style="padding:34px 36px 26px"><p><span style="background:#d7f783;padding:6px 10px;font-size:11px;font-weight:800">MORNING BRIEF</span></p><h1 class="hero" style="margin:0;font-size:42px;line-height:1.25;letter-spacing:-1.5px">早上好，<br>科技世界有新消息。</h1><p style="color:#66715e;font-size:13px;line-height:1.8">${shown.length} 条科技动态 / ${sources} 个来源 / 约 ${minutes} 分钟</p></td></tr><tr><td class="pad" style="padding:0 36px 26px"><table role="presentation" width="100%" style="background:#f6f7f1;border-left:3px solid #b8d66b"><tr><td style="padding:12px 15px;font-size:12px;line-height:1.8;color:#637054"><strong>最近24小时早报</strong><br>${notice}<br>${shown.length} 条科技动态 · AI编写及自动校验<br>采集截止：${escape(issue.collection_cutoff.slice(5, 10).replace('-', '月'))}日 ${escape(issue.collection_cutoff.slice(11, 16))}（上海时间）</td></tr></table></td></tr><tr><td class="pad" style="padding:0 36px 22px"><div style="border-top:2px solid #1a2718;padding-top:18px"><h2 style="font-size:15px">今日速览 / AT A GLANCE</h2><table role="presentation" width="100%" cellspacing="0" cellpadding="0">${toc}</table></div></td></tr>${blocks}<tr><td class="pad" style="padding:8px 36px 32px;font-size:12px;line-height:1.9;color:#7b8374">${escape(coverage)}<br>来源范围有限，企业自述未经独立核实。<br>模型处理与后续分发用途条件仍需核实。</td></tr><tr><td class="pad" style="padding:24px 36px;background:#172719;color:#dce4d4;font-size:11px;line-height:1.9"><strong>EVERYDAY TECH NEWS · 每日科技早报</strong><br>AI编写及自动校验；原始来源未经独立核实。<br>版式版本 morning-4-pool-ts-serif</td></tr></table></td></tr></table></body></html>`;
   return [doc, plain.filter(Boolean).join('\n\n')];
 }
 export function freezeIssue(store: Store, issue: Row, records: Row[]) {
   if (issue.editorial_policy) {
-    const checked = limitDomains(structuredClone(records));
+    const checked = limitDomains(editionOrder(structuredClone(records), issue.generation_cutoff));
     if (checked.length !== records.length || checked.some((r, i) => r.article.id !== records[i].article.id)) throw new Error('editorial_policy_changed_before_freeze');
-  }
-  if (issue.edition_quality_policy === 'edition-consistency-1' && issue.kind !== 'diagnostic') {
-    const checked = checkedEdition(store, records, issue.generation_cutoff);
-    if (checked.length !== records.length || checked.some((r, i) => r.article.id !== records[i].article.id)) throw new Error('freeze_requires_edition_review');
-    issue.edition_review = JSON.parse(store.one("SELECT data FROM meta WHERE key='edition_review'")?.data ?? 'null');
   }
   if (issue.quality_policy === 'fidelity-1') {
     if (records.some(r => !isApproved(r.article, r.result, policy(), issue.generation_cutoff))) throw new Error('freeze_requires_ai_approval');
@@ -56,8 +52,8 @@ export function freezeIssue(store: Store, issue: Row, records: Row[]) {
   if (issue.kind === 'diagnostic') {
     write(review + '/draft-email.html', doc); write(review + '/draft-email.txt', plain);
     const counts: Row = {}; for (const r of issue.rejected) counts[r.reason] = (counts[r.reason] ?? 0) + 1;
-    plain = `【测试】TS早报异常诊断\nAI编写及自动校验。\n本期仅 ${records.length} 条通过自动验收，未达到15条，不发送正常早报。\n采集截止：${issue.collection_cutoff}\n生成截止：${issue.generation_cutoff}\n${JSON.stringify(counts, null, 2)}\n来源健康：\n${JSON.stringify(issue.source_health, null, 2)}`;
-    doc = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>【测试】早报异常诊断</title><body style="font:16px/1.8 Georgia,serif;max-width:680px;margin:24px auto;padding:20px"><h1>【测试】早报异常诊断</h1><pre style="font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere">' + escape(plain) + '</pre></body></html>';
+    plain = `早报异常诊断\nAI编写及自动校验。\n本期仅 ${records.length} 条通过自动验收，未达到15条，不发送正常早报。\n采集截止：${issue.collection_cutoff}\n生成截止：${issue.generation_cutoff}\n${JSON.stringify(counts, null, 2)}\n来源健康：\n${JSON.stringify(issue.source_health, null, 2)}`;
+    doc = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>早报异常诊断</title><body style="font:16px/1.8 Georgia,serif;max-width:680px;margin:24px auto;padding:20px"><h1>早报异常诊断</h1><pre style="font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere">' + escape(plain) + '</pre></body></html>';
   }
   write(out + '/email.html', doc); write(out + '/email.txt', plain); issue.html_sha256 = digest(doc); issue.text_sha256 = digest(plain);
   atomic(review + '/comparison-full.json', { issue, records });
@@ -114,7 +110,8 @@ async function sendRecipient(store: Store, issueId: string, recipient: string, d
   const html = readFileSync(folder + '/email.html', 'utf8'); const text = readFileSync(folder + '/email.txt', 'utf8');
   if (digest(html) !== edition.html_sha256 || digest(text) !== edition.text_sha256) throw new Error('frozen_content_changed_do_not_send');
   if (edition.kind !== 'diagnostic' && edition.quality_policy !== 'fidelity-1') throw new Error('legacy_edition_not_approved');
-  if (!html.includes('【测试】') || !text.includes('【测试】')) throw new Error('missing_test_label');
+  // 实际发送内容不允许残留测试字样；试运行与正式共用同一份正文。
+  if (/【测试】|测试刊|内部试刊|测试邮件/.test(html + '\n' + text)) throw new Error('test_label_in_sent_content');
   if (/(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}/.test(html + '\n' + text)) throw new Error('credential_like_text_blocked');
   for (const path of files(store.root + '/deliveries')) {
     const old = read(path); if (old.issue === issueId && old.recipient === recipient && !['failed_before_send', 'not_sent_outside_window', 'expired_not_sent'].includes(old.status)) return { ...old, reused: true };
@@ -122,10 +119,10 @@ async function sendRecipient(store: Store, issueId: string, recipient: string, d
   const sender = process.env.SENDING_ACCOUNT; const password = process.env.SENDING_PASSWORD; const server = process.env.SERVER;
   if (!sender || !/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(sender) || !password || !server) return { status: 'missing_test_smtp_configuration' };
   const fingerprint = digest(recipient + '\0' + issueId + '\0' + html + '\0' + text);
-  const subject = edition.mode === 'manual_makeup_24h' ? `【测试·补发】${edition.kind === 'diagnostic' ? '早报异常诊断' : '科技早报'}｜${edition.collection_cutoff.slice(0, 10)}｜${edition.articles.length}条` : edition.kind === 'diagnostic' ? `【测试】TS早报异常诊断｜${edition.collection_cutoff.slice(0, 10)}` : `【测试·TS${edition.mode === 'current_24h_sample' ? '新版选题' : '早报'}】科技早报｜${edition.collection_cutoff.slice(0, 10)}｜${edition.articles.length}条精选`;
+  const subject = edition.kind === 'diagnostic' ? `早报异常诊断｜${edition.collection_cutoff.slice(0, 10)}` : `今日科技早报｜${edition.collection_cutoff.slice(0, 10)}｜${edition.articles.length}条精选`;
   const previous = (() => { try { return read(store.root + '/deliveries/' + fingerprint + '.json'); } catch { return {}; } })();
   if ((previous.attempts ?? 0) >= 3 || previous.retry_after && now.getTime() < Date.parse(previous.retry_after)) return { status: 'smtp_retry_pending_or_exhausted' };
-  const receipt: Row = { issue: issueId, recipient, subject, message_id: `<premium-test-${fingerprint.slice(0, 32)}@${sender.split('@')[1]}>`, status: 'sending', attempts: (previous.attempts ?? 0) + 1, started_at: stamp(now), model_content_generated: edition.articles.length > 0, engine: 'typescript' };
+  const receipt: Row = { issue: issueId, recipient, subject, message_id: `<premium-${fingerprint.slice(0, 32)}@${sender.split('@')[1]}>`, status: 'sending', attempts: (previous.attempts ?? 0) + 1, started_at: stamp(now), model_content_generated: edition.articles.length > 0, engine: 'typescript' };
   const path = store.root + '/deliveries/' + fingerprint + '.json'; const save = () => { atomic(path, receipt); store.checkpoint(); };
   save(); // Claim is remotely durable before creating an SMTP connection.
   const sendingTime = deps.now?.() ?? new Date(); const sendingParts = localParts(sendingTime);
@@ -138,7 +135,7 @@ async function sendRecipient(store: Store, issueId: string, recipient: string, d
   const transport = deps.transport ?? nodemailer.createTransport({ host: server, port: 465, secure: true, auth: { user: sender, pass: password }, pool: false,
     connectionTimeout: 30000, greetingTimeout: 30000, socketTimeout: 30000, logger: false, debug: false });
   try {
-    const result = await transport.sendMail({ from: { name: '每日科技早报 · 测试', address: sender }, to: recipient, envelope: { from: sender, to: [recipient] }, subject, messageId: receipt.message_id, text, html });
+    const result = await transport.sendMail({ from: { name: '每日科技早报', address: sender }, to: recipient, envelope: { from: sender, to: [recipient] }, subject, messageId: receipt.message_id, text, html });
     receipt.status = result.accepted?.includes(recipient) ? 'smtp_accepted' : 'recipient_refused'; receipt.accepted_at = stamp(); save();
   } catch (error) {
     if (receipt.status === 'smtp_accepted') throw error; // Failed acceptance persistence must fail the task, never mask it.

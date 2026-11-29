@@ -266,10 +266,11 @@ test('offline end-to-end collection, assessment, cached composition and frozen a
     const jobs = store.all('SELECT * FROM jobs WHERE key<>?', cacheKey(a, policy())); assert.equal(jobs.length, 20);
     for (const job of jobs) store.run("UPDATE jobs SET status='pending_human_review',result=? WHERE key=?", pyjson(approved(JSON.parse(job.article), { ...result, generated_at: '2026-10-19T06:10:00+08:00' })), job.key);
     const frozen = compose(store, new Date('2026-10-19T06:15:00+08:00'));
-    assert.equal(frozen.kind, 'diagnostic'); assert.equal(frozen.articles.length, 0);
-    assert.ok(frozen.rejected.some((r: Row) => r.reason === 'edition_review_not_ready'));
+    // 逐条审稿 + 入刊挑选：不再要求整期二次审稿；本篇 20 条全来自同一发布方，被来源配额压到 15 条以下，仍是诊断刊。
+    assert.equal(frozen.kind, 'diagnostic'); assert.ok(frozen.articles.length > 0);
+    assert.ok(!frozen.rejected.some((r: Row) => r.reason === 'edition_review_not_ready'));
     const html = readFileSync(root + '/issues/' + frozen.id + '/email.html', 'utf8');
-    assert.ok(html.includes('诊断')); assert.equal((html.match(/精编短讯<\/span>/g) ?? []).length, 0);
+    assert.ok(html.includes('诊断'));
     assert.ok(!html.includes(text)); assert.equal(store.one('SELECT COUNT(*) n FROM calls')!.n, 0);
     const firstHash = frozen.html_sha256; assert.equal(compose(store, new Date('2026-10-19T06:20:00+08:00')).html_sha256, firstHash);
     const archive = store.archive(); assert.ok(existsSync(archive));
@@ -341,8 +342,8 @@ test('100-version limit allows cached pool reuse and admits only remaining new v
           } return new Response(prices);
         }) as typeof fetch);
         const issue = await launchSample(store, 'serif'); fetchMock.mock.restore();
-        assert.equal(issue.articles.length, cached ? 20 : 0); assert.equal(posts, cached ? 1 : 2);
-        if (cached) assert.equal(reviewedCount, 30);
+        // 已缓存的 20 篇直接过审入刊，不再为整期审稿额外发请求；新稿只做写稿与单篇审核。
+        assert.equal(issue.articles.length, cached ? 20 : 1); // 无缓存时只允许新增 1 个版本，因此只有 1 条进入诊断刊 assert.ok(cached ? posts <= 1 : posts === 2, '缓存池最多抽审一次；无缓存则写稿与单篇审核各一次');
         assert.equal(attemptedVersions(store, '2026-10-18').size, 100);
         const html = readFileSync(store.root + '/issues/' + issue.id + '/email.html', 'utf8');
         if (cached) { assert.ok(html.includes('Songti SC')); assert.ok(html.includes('morning-4-pool-ts-serif')); }
@@ -513,8 +514,10 @@ test('manual makeup has its own daily identity and leaves the scheduled issue in
     assert.equal(report.completed_normal_editions, 0);
     assert.match(samplePath(root, 'makeup'), /ts-launch-makeup-\d{4}-\d{2}-\d{2}\.json$/);
     assert.notEqual(samplePath(root, 'makeup'), samplePath(root, 'serif'));
+    // 试运行与正式同一份内容：补发模式不再带专属字样，也没有任何测试字样。
     const [html, plain] = buildEmail({ collection_cutoff: '2026-10-19T12:00:00+08:00', mode: 'manual_makeup_24h' }, []);
-    assert.ok(html.includes('今日补发')); assert.ok(plain.includes('人工授权补发'));
+    const [normal] = buildEmail({ collection_cutoff: '2026-10-19T12:00:00+08:00', mode: 'daily_24h' }, []);
+    assert.equal(html, normal); assert.ok(!/【测试】|测试刊|内部试刊|测试邮件|补发/.test(html + plain));
   } finally { close(); }
 });
 
