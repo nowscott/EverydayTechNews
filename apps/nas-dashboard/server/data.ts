@@ -392,7 +392,9 @@ export class Dashboard {
           if (log) { v.errors = Array.isArray(log.errors) ? log.errors : []; v.detail = log.summary ?? null; }
         }
       }
-      const inRange = items.filter(v=>{const d=String(v.started_at ?? '').slice(0,10);return d>=from&&d<=to;});
+      // started_at 是 UTC ISO；日期范围是上海本地日，不能直接切 UTC 字符串（本地 00:00–08:00 会差一天）。
+      const localDay=(value: any)=>{const t=Date.parse(String(value ?? ''));return Number.isFinite(t)?new Date(t+8*3600000).toISOString().slice(0,10):String(value ?? '').slice(0,10);};
+      const inRange = items.filter(v=>{const d=localDay(v.started_at);return d>=from&&d<=to;});
       inRange.sort((a,b)=>Date.parse(b.started_at)-Date.parse(a.started_at));
       const data=inRange.slice((page-1)*30,page*30);
       if (resident) r.evidence.push(...resident.evidence.map(e=>({...e,source:'ordinary/'+e.source})));
