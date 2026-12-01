@@ -20,6 +20,9 @@ export class Store {
   get authoritative(): boolean { return this.syncGit || this.localAuthority; }
   root: string; syncGit: boolean; db: DatabaseSync; objects: Row; missing: string[] = [];
   mode: { sqlitePrimary: boolean; lightCheckpoint: boolean };
+  /** 增量日志：每条写操作追加一行，state.json 只在夜间全量重写时更新基线，崩溃最多丢一个 flush 周期。 */
+  journalBase = 0; journalBuffer: string[] = []; journalBytes = 0; journalTimer: any = null;
+  journalErrors: string[] = []; inTx = false;
   constructor(root: string, syncGit = false, localAuthority = false, mode: { sqlitePrimary?: boolean; lightCheckpoint?: boolean } = {}) {
     this.mode = { sqlitePrimary: !!mode.sqlitePrimary, lightCheckpoint: !!mode.lightCheckpoint };
     this.root = resolve(root); this.syncGit = syncGit; mkdirSync(this.root, { recursive: true });
@@ -69,11 +72,64 @@ export class Store {
       }
       if (!fast && existsSync(state)) { this.restore(); this.markPrimary(); }
     } catch (error) { this.db.close(); throw error; }
+    if (this.mode.sqlitePrimary) this.journalInit();
+  }
+  get journalPath(): string { return this.root + '/durable/state-journal.jsonl'; }
+  get journalMarker(): string { return this.root + '/durable/state-journal.json'; }
+  /** 增量日志按字节偏移续写：标记记录已并入 state.json 的字节数，避免多进程各自维护序号互相覆盖。 */
+  journalInit(): void {
+    this.journalBase = Number((existsSync(this.journalMarker) ? read(this.journalMarker) : null)?.base_bytes ?? 0);
+    this.journalTimer = setInterval(() => { try { this.flushJournal(); } catch { /* 定时落盘失败下一轮再试 */ } }, 3000);
+    this.journalTimer.unref?.();
+  }
+  /** 把缓冲的写操作追加进增量日志并 fsync：进程被杀也只丢最近一个 flush 周期。 */
+  flushJournal(): void {
+    if (!this.journalBuffer.length) return;
+    const text = this.journalBuffer.join(''); this.journalBuffer = []; this.journalBytes = 0;
+    mkdirSync(this.root + '/durable', { recursive: true });
+    const fd = openSync(this.journalPath, 'a', 0o600);
+    try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  }
+  journalEnabled(): boolean { return this.mode.sqlitePrimary && !this.inTx; }
+  journalRecord(sql: string, args: any[]): void {
+    if (!/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(sql)) return;
+    const line = JSON.stringify({ q: sql, a: args.map(value => value === undefined ? null : value) }) + '\n';
+    this.journalBuffer.push(line); this.journalBytes += line.length;
+    if (this.journalBytes >= 262144) this.flushJournal();
+  }
+  /** 全量基线刚落盘：先补齐缓冲，再把基线覆盖的字节数写进标记，最后清空日志，保证回放不重复。 */
+  journalCommit(): void {
+    this.flushJournal();
+    const bytes = existsSync(this.journalPath) ? statSync(this.journalPath).size : 0;
+    atomic(this.journalMarker, { schema_version: 1, kind: 'state_journal', base_bytes: bytes, at: stamp() });
+    const fd = openSync(this.journalPath, 'w', 0o600);
+    try { writeFileSync(fd, ''); fsyncSync(fd); } finally { closeSync(fd); }
+    // 日志已清空，偏移必须跟着归零，否则下一批写入会被当成“已被基线覆盖”而整段跳过。
+    atomic(this.journalMarker, { schema_version: 1, kind: 'state_journal', base_bytes: 0, at: stamp() });
+    this.journalBase = 0;
+  }
+  /** 把基线之后的写操作重放到主库上，让恢复结果追上崩溃前的最后一刻。 */
+  journalReplay(): void {
+    if (!existsSync(this.journalPath)) return;
+    const base = Number((existsSync(this.journalMarker) ? read(this.journalMarker) : null)?.base_bytes ?? 0);
+    const raw = readFileSync(this.journalPath);
+    const body = (base > 0 && base <= raw.length ? raw.subarray(base) : raw).toString('utf8');
+    for (const line of body.split('\n')) {
+      if (!line.trim()) continue;
+      let entry: Row;
+      try { entry = JSON.parse(line); } catch { this.journalErrors.push('journal_line_unreadable'); continue; }
+      try { this.db.prepare(String(entry.q)).run(...((entry.a ?? []) as any[])); }
+      catch (error) { if (this.journalErrors.length < 20) this.journalErrors.push(String((error as Error).message).slice(0, 120)); }
+    }
   }
   all(sql: string, ...args: any[]): Row[] { return this.db.prepare(sql).all(...args) as Row[]; }
   one(sql: string, ...args: any[]): Row | undefined { return this.db.prepare(sql).get(...args) as Row | undefined; }
-  run(sql: string, ...args: any[]) { return this.db.prepare(sql).run(...args); }
-  tx(fn: () => void) { this.db.exec('BEGIN'); try { fn(); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } }
+  run(sql: string, ...args: any[]) {
+    const result = this.db.prepare(sql).run(...args);
+    if (this.journalEnabled()) this.journalRecord(sql, args);
+    return result;
+  }
+  tx(fn: () => void) { this.inTx = true; this.db.exec('BEGIN'); try { fn(); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } finally { this.inTx = false; } }
   putBulk(ref: string, payload: Buffer, captured = stamp()) {
     const entry = this.objects[ref];
     if (entry && Date.now() >= Date.parse(entry.expires_at)) return;
@@ -146,6 +202,8 @@ export class Store {
         const raw = readFileSync(path); if (digest(raw) !== entry.sha256) throw new Error('response_integrity_failed');
         const row = JSON.parse(raw.toString()); this.run('INSERT OR REPLACE INTO responses VALUES (?,?,?)', row.call_id, row.data, row.validation_error ?? null);
       }
+      // 基线之后落进增量日志的写操作在这里补齐：恢复结果等于「夜间基线 + 当天所有变更」。
+      this.journalReplay();
     });
     const health = this.one("SELECT data FROM meta WHERE key='health'"); if (health) atomic(this.root + '/source-health.json', JSON.parse(health.data));
     // Legacy Python drafts enter the same automatic review queue as new drafts.
@@ -160,6 +218,7 @@ export class Store {
       // SQLite 已是主状态：responses 留在库里，等夜间完整 checkpoint 再落证据，避免每 5 分钟重写全部响应。
       for (const path of files(this.root + '/feeds')) { this.putBulk('raw/feeds/' + relative(this.root + '/feeds', path), readFileSync(path)); unlinkSync(path); }
       atomic(this.root + '/archive-manifests/objects.json', this.objects);
+      this.flushJournal();
       return;
     }
     for (const row of this.all('SELECT * FROM responses')) this.putBulk('responses/' + row.call_id + '.json', Buffer.from(pyjson(row)));
@@ -182,6 +241,8 @@ export class Store {
     atomic(this.root + '/archive-manifests/objects.json', this.objects); renameSync(temp, path);
     const dir = openSync(dirname(path), 'r'); try { fsyncSync(dir); } finally { closeSync(dir); }
     this.markPrimary();
+    // 基线已包含当前全部内容：滚动清空增量日志，让当天的日志从零开始，体量始终只有一个白天。
+    this.journalCommit();
     if (this.syncGit) this.push();
   }
   push() {
