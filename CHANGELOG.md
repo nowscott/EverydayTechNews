@@ -1,5 +1,24 @@
 # 更新日志
 
+## news-engine-v2.7.45
+
+- **自检邮件改成人话**：`humanReport()` 先给结论（今天早报正常 / 有几项要留意），再给「出刊、投递、模型调用、信源」四项现况，然后逐条说明每项问题的**发生了什么、影响、建议怎么做**，原始 JSON 只作「技术细节」放在最后。以前整封信只有一段 `NAS自动检查发现异常` + 裸 JSON。
+- **主题不再叫「运行异常」**：改为 `高级版早报自检｜<日期> 有 N 项需要留意`，一眼能看出要不要处理。
+- **单次费用回执缺失不再报警**：模型偶尔只返回内容不返回用量属于日常抖动，现在只有当天缺失次数 > 2 或挂账金额 > 0.05 元才升级成异常邮件，否则只记在当天自检记录的 `notices` 里。这项之前每天都会触发一封看不懂的「运行异常」。
+- **自检记录补字段**：新增 `notices`、`unknown_cost_calls`、`unknown_cost_cny`，便于在仪表盘上看抖动趋势。
+
+## ordinary-news-v2.7.45
+
+- 与四端同号；普通版无变化。
+
+## nas-dashboard-v2.7.45
+
+- 与四端同号；仪表盘无变化。
+
+## subscription-web-v2.7.45
+
+- 与四端同号；订阅网页无变化。
+
 ## news-engine-v2.7.44
 
 - **部署校验不再依赖 state.json 的新鲜度**：`verify-state.ts` 改成先按生产恢复路径把快照里的 `state.json` 重放一遍，再与声明逐行比对指纹；此前是直接拿在线主库和 `state.json` 比，而 `state.json` 只在夜间 checkpoint 整体重写，白天主库一直在追加，任何白天部署都会被判成 `restored ledger content differs from state.json`，最终表现为 `command_failed:docker`（12-01 连续两次卡在 validate 就是这条）。
