@@ -57,7 +57,9 @@ export function gate(p: Row, now: Date, verified: boolean, permit?: Row, deadlin
   if (!verified) return 'official_rules_unconfirmed';
   if (day(now) < p.verified_on || !(p.verification_mode === 'live_every_request' && p.valid_until === null) && (!Number.isFinite(Date.parse(p.valid_until)) || now.getTime() >= Date.parse(p.valid_until))) return 'rules_expired_or_future';
   if (now.getTime() >= deadline) return 'trial_expired';
-  if (p.timezone !== 'Asia/Shanghai' || p.window_start !== '05:00' || p.window_end !== '06:15') return 'window_conflict';
+  // 写稿窗口跨零点：23:00 起写稿到次日 06:15，或保留旧的 05:00–06:15 单段窗口。
+  const overnightWindow = p.window_start === '23:00';
+  if (p.timezone !== 'Asia/Shanghai' || !(p.window_start === '05:00' || overnightWindow) || p.window_end !== '06:15') return 'window_conflict';
   if (p.stop_new_before_seconds < p.request_deadline_seconds + 60 || p.request_deadline_seconds > 90) return 'unsafe_margin';
   if (permit) {
     if (String(permit.issue_id).startsWith('test-pool-')) return 'scheduled_job_cannot_use_anytime_permit';
@@ -65,7 +67,11 @@ export function gate(p: Row, now: Date, verified: boolean, permit?: Row, deadlin
     if (now.getTime() >= Math.min(Date.parse(permit.expires_at), deadline) - p.stop_new_before_seconds * 1000) return 'test_permit_expired';
     return null;
   }
-  if (now < at(day(now), '05:00:00') || now.getTime() >= at(day(now), '06:15:00').getTime() - p.stop_new_before_seconds * 1000) return 'outside_window_or_margin';
+  const endsAt = at(day(now), p.window_end + ':00').getTime() - p.stop_new_before_seconds * 1000;
+  const openNow = overnightWindow
+    ? now.getTime() >= at(day(now), '23:00:00').getTime() || now.getTime() < endsAt
+    : now.getTime() >= at(day(now), p.window_start + ':00').getTime() && now.getTime() < endsAt;
+  if (!openNow) return 'outside_window_or_margin';
   return null;
 }
 export async function inspectRules(p: Row, fetcher: typeof fetch = fetch): Promise<Row> {

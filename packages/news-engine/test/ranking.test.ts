@@ -16,7 +16,8 @@ const config = preferences();
 test('all synthetic reference outputs match Python, including Unicode and ties', () => {
   const cases = [...parityCases(), ...['Parser Combinators', 'Show HN: Run ESP32 firmware in the browser', 'A new Rust compiler'].map(title => ({ articles: [article({title})], cutoff })),
     ...['Apple Announces New iPad Mini With OLED Display', 'New iPad Mini Available in Just Two Colors', 'Show HN: A REPL for agents', 'Show HN: Security vulnerability scanner'].map(title => ({ articles:[article({title,source:'hackernews'})], cutoff }))];
-  const reference = digests(digestsFile, cases);
+  const outputs = process.env.ETN_RECORD_PARITY === '1' ? cases.map(c => JSON.parse(JSON.stringify(execute(c)))) : undefined;
+  const reference = digests(digestsFile, cases, outputs);
   cases.forEach((input, i) => assert.equal(digestOf(JSON.parse(JSON.stringify(execute(input)))), reference[i], `case ${i}`));
 });
 

@@ -1,6 +1,6 @@
 import { mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { Store, files } from './store.ts';
-import { atomic, read, pyjson, digest, policy, trial, active, stamp, day, localParts, at, trialDeadline, RECIPIENT, type Row } from './core.ts';
+import { atomic, read, pyjson, digest, policy, trial, active, stamp, day, localParts, at, generationDeadline, trialDeadline, RECIPIENT, type Row } from './core.ts';
 import { preferences, VERSION } from './ranking.ts';
 import { duplicate, select, editionOrder } from './editor.ts';
 import { pricingDeadline, cacheKey, paidRequest, validate, inspectRules, gate, type PaidDependencies } from './model.ts';
@@ -124,12 +124,15 @@ export async function enrich(store: Store): Promise<Row> {
   const p = policy(); p.daily_budget_cny = Math.min(p.daily_budget_cny, config.daily_budget_cny);
   const blockedByTime = gate(p, new Date(), true, undefined, trialDeadline(config));
   if (blockedByTime) return { status: blockedByTime, calls: 0 };
-  const deadline = stamp(at(day(), '06:15:00')); // Scheduled requests never use an anytime test permit.
+  const deadline = generationDeadline(); // 23:00 夜间写稿时，截止是次日 06:15；03:00 之后写下的稿子仍算这一期。
   const [cutoff, floor] = writingWindow(); const [candidatesForWriting] = candidates(store, cutoff, Number.MAX_SAFE_INTEGER, floor); const eligible = writingOrder(candidatesForWriting);
   const completed = recordsReady(store, eligible, deadline, [], false);
   const target = Number(preferences().candidate_target);
   const clock = localParts(new Date());
-  const batchSize = clock.hour >= 4 && clock.hour < 7 ? Math.max(8, Number(preferences().batch_size)) : Number(preferences().batch_size);
+  // 23:00–04:00 写稿；04:00 之后停止新写稿，只做审稿与终稿修正，确保 06:15 前把已写好的稿子审完。
+  const writingOpen = clock.hour >= 23 || clock.hour < 4;
+  const reviewBatch = clock.hour >= 4 && clock.hour < 7 ? Math.max(10, Number(preferences().batch_size)) : Number(preferences().batch_size);
+  const writeBatch = Math.max(1, Number(preferences().night_batch_size ?? 6));
   const ready = recordsReady(store, eligible, deadline, []);
   // 待审核 = 已有草稿但尚未通过审核的候选；可出刊 = 已通过审核且受栏目/来源配额约束的条数。零调用时也能说明卡在哪。
   const counts = () => ({ pending_review: eligible.filter(a => {
@@ -147,14 +150,17 @@ export async function enrich(store: Store): Promise<Row> {
     const outcome = await reviewDraft(store, job, a, p);
     reviewCalls += store.one('SELECT COUNT(*) n FROM calls')!.n - before;
     if (outcome === 'ai_rejected') prepareRevision(store, store.one('SELECT * FROM jobs WHERE key=?', job.key)!, p);
-    if (reviewCalls >= batchSize) return { status: 'review_batch', calls: reviewCalls, ...counts() };
+    if (reviewCalls >= reviewBatch) return { status: 'review_batch', calls: reviewCalls, ...counts() };
     if (['budget_exhausted', 'official_rules_unconfirmed', 'missing_api_key'].includes(outcome)) return { status: outcome, calls: reviewCalls, ...counts() };
   }
   const attempted = attemptedVersions(store); let invoked = reviewCalls; const statuses: Row[] = [];
+  // 04:00 之后是审稿与终稿修正窗口：不再新写稿，只把已写的稿子审完。
+  if (!writingOpen) { store.checkpoint(); return { status: 'review_only_after_04', calls: reviewCalls, ...counts() }; }
+  let written = 0;
   const queued = new Map(store.all('SELECT * FROM jobs WHERE result IS NULL').map(job => [job.key, job]));
   const jobs = eligible.map(a => queued.get(cacheKey(a, p))).filter((job): job is Row => !!job);
   for (const job of jobs) {
-    if (invoked >= batchSize) break;
+    if (written >= writeBatch) break;
     if (!attempted.has(job.key) && attempted.size >= Number(preferences().new_versions_per_day)) continue;
     const candidate = eligible.find(a => cacheKey(a, p) === job.key)!; const a: Row = { ...candidate, revision_feedback: JSON.parse(job.article).revision_feedback };
     const admission = contentAdmission(a);
@@ -165,7 +171,7 @@ export async function enrich(store: Store): Promise<Row> {
     if (completed.filter(r => r.article.domain === analyzeDomain(a).primary).length >= Number((preferences().domain_policy as Row).maximum_per_domain) * 3) continue;
     const before = store.one('SELECT COUNT(*) n FROM calls')!.n;
     const blocked = await paidRequest(store, job.key, a, p); const added = store.one('SELECT COUNT(*) n FROM calls')!.n - before;
-    invoked += added; if (added) attempted.add(job.key); statuses.push({ job: job.key, status: blocked ?? store.one('SELECT status FROM jobs WHERE key=?', job.key)!.status });
+    invoked += added; written += added; if (added) attempted.add(job.key); statuses.push({ job: job.key, status: blocked ?? store.one('SELECT status FROM jobs WHERE key=?', job.key)!.status });
     if (blocked && ['budget_exhausted', 'missing_api_key', 'official_rules_unconfirmed', 'rules_expired_or_future', 'test_permit_expired', 'trial_expired'].includes(blocked)) break;
   }
   store.checkpoint(); return { status: 'processed_or_pending', calls: invoked, jobs: statuses, ...counts() };

@@ -38,6 +38,11 @@ export function stamp(now = new Date()): string {
 export const day = (d = new Date()) => stamp(d).slice(0, 10);
 export const localParts = (d = new Date()) => ({ hour: Number(stamp(d).slice(11, 13)), minute: Number(stamp(d).slice(14, 16)) });
 export const at = (date: string, time: string) => new Date(`${date}T${time}+08:00`);
+/** 下一期早报的生成截止 06:15：06:15 之前算当天，之后（含 23:00 夜间写稿）算次日。 */
+export function generationDeadline(now = new Date()): string {
+  const today = at(day(now), '06:15:00');
+  return stamp(now.getTime() < today.getTime() ? today : new Date(today.getTime() + 86400000));
+}
 export function policy(): Row { return read(fileURLToPath(new URL('../../../experiments/premium/policy.json', import.meta.url))); }
 export function trial(root: string): Row {
   const t = read(root + '/trial.json');

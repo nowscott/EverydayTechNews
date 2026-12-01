@@ -312,8 +312,8 @@ test('longer summaries use the new schema while legacy length limits remain inta
   assert.throws(() => validate({ ...longer, summary: '中'.repeat(261) }, { ...a, output_schema: 'dual-2' }), /empty or excessive summary/);
   assert.throws(() => validate({ ...longer, short_summary: '中'.repeat(141) }, { ...a, output_schema: 'dual-2' }), /short_summary_missing_or_over_140/);
 });
-test('100-version limit allows cached pool reuse and admits only remaining new versions', async t => {
-  assert.equal(preferences().new_versions_per_day, 100);
+test('每日版本上限允许缓存池复用，只放行剩余的版本额度', async t => {
+  const limit = preferences().new_versions_per_day; assert.equal(limit, 160);
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-18T12:00:00+08:00').getTime() });
   const originalToken = process.env.DEEPSEEK_API_KEY; process.env.DEEPSEEK_API_KEY = 'test-token';
   try {
@@ -321,7 +321,7 @@ test('100-version limit allows cached pool reuse and admits only remaining new v
       const { store, p, close } = setup(); let posts = 0; let reviewedCount = 0;
       try {
         store.syncGit = true; store.push = () => {}; // Offline fixture: checkpoints stay on disk, never touch GitHub.
-        const previous = cached ? 100 : 99;
+        const previous = cached ? limit : limit - 1;
         for (let i = 0; i < previous; i++) {
           store.run('INSERT INTO jobs(key,article,status) VALUES (?,?,?)', 'prior-' + i, pyjson({ output_schema: 'dual-1' }), 'pending_human_review');
           store.run('INSERT INTO calls(day,job,reserved,cost,status) VALUES (?,?,?,?,?)', '2026-10-18', 'prior-' + i, .001, .001, 'response_received');
@@ -344,7 +344,7 @@ test('100-version limit allows cached pool reuse and admits only remaining new v
         const issue = await launchSample(store, 'serif'); fetchMock.mock.restore();
         // 已缓存的 20 篇直接过审入刊，不再为整期审稿额外发请求；新稿只做写稿与单篇审核。
         assert.equal(issue.articles.length, cached ? 20 : 1); // 无缓存时只允许新增 1 个版本，因此只有 1 条进入诊断刊 assert.ok(cached ? posts <= 1 : posts === 2, '缓存池最多抽审一次；无缓存则写稿与单篇审核各一次');
-        assert.equal(attemptedVersions(store, '2026-10-18').size, 100);
+        assert.equal(attemptedVersions(store, '2026-10-18').size, limit);
         const html = readFileSync(store.root + '/issues/' + issue.id + '/email.html', 'utf8');
         if (cached) { assert.ok(html.includes('Songti SC')); assert.ok(html.includes('morning-4-pool-ts-serif')); }
       } finally { close(); }
@@ -395,12 +395,12 @@ test('unrecoverable review failures do not occupy publisher capacity', () => {
 });
 
 test('enrich prioritizes current selection over stale queued scores', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-19T05:10:00+08:00') });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-19T23:10:00+08:00') });
   const { store, p, close } = setup();
   try {
     store.syncGit = true; store.push = () => {};
-    const base = { ...a, output_schema:'dual-2', source:'macrumors', published_at:'2026-10-19T04:00:00+08:00',
-      original_article_published_at:'2026-10-19T04:00:00+08:00', fetched_at:'2026-10-19T04:30:00+08:00' };
+    const base = { ...a, output_schema:'dual-2', source:'macrumors', published_at:'2026-10-19T22:00:00+08:00',
+      original_article_published_at:'2026-10-19T22:00:00+08:00', fetched_at:'2026-10-19T22:30:00+08:00' };
     const launch = { ...base, id:'launch', url:'https://www.macrumors.com/launch',
       title:'Apple Announces New iPad Mini With OLED Display', content_fingerprint:digest(text+'launch'), ranking:{score:70} };
     const color = { ...base, id:'color', url:'https://www.macrumors.com/color',
@@ -449,17 +449,18 @@ test('shared title exclusions stop legacy queued articles before pricing and pai
   } finally { close(); }
 });
 
-test('scheduled writer never calls pricing or model outside 0500-0612 even when invoked directly', async t => {
+test('scheduled writer never calls pricing or model outside 2300-0612 even when invoked directly', async t => {
   const { store, close } = setup(); let requests = 0;
   try {
     t.mock.method(globalThis, 'fetch', (async () => { requests++; throw new Error('network must not run'); }) as typeof fetch);
-    for (const time of ['00:36:00', '04:59:59', '06:12:00', '07:06:52', '09:10:00', '23:00:00']) {
+    for (const time of ['06:12:00', '07:06:52', '09:10:00', '14:30:00', '22:59:59']) {
       const now = new Date('2026-10-19T' + time + '+08:00'); t.mock.timers.enable({ apis: ['Date'], now: now.getTime() });
       assert.equal(due(store, now).enrich, false, time);
       assert.equal((await enrich(store)).status, 'outside_window_or_margin', time);
       t.mock.timers.reset();
     }
     assert.equal(requests, 0); assert.equal(store.one('SELECT COUNT(*) n FROM calls')!.n, 0);
+    assert.equal(due(store, new Date('2026-10-19T23:00:00+08:00')).enrich, true);
     assert.equal(due(store, new Date('2026-10-19T05:00:00+08:00')).enrich, true);
   } finally { t.mock.timers.reset(); close(); }
 });
@@ -603,9 +604,9 @@ test('scheduled writer uses the configured continuous deadline after the legacy 
  const {store,root,close}=setup();
  try{
   store.syncGit=true;store.push=()=>{};
-  const clock=new Date('2026-10-26T05:10:00+08:00');t.mock.timers.enable({apis:['Date'],now:clock});
+  const clock=new Date('2026-10-26T23:10:00+08:00');t.mock.timers.enable({apis:['Date'],now:clock});
   const continuous={...JSON.parse(readFileSync(root+'/trial.json','utf8')),testing_period:'continuous',days:null,expires_at:null};atomic(root+'/trial.json',continuous);
-  const fresh:Row={...a,id:'continuous-writer',fetched_at:'2026-10-26T04:50:00+08:00',published_at:'2026-10-26T04:00:00+08:00',original_article_published_at:'2026-10-26T04:00:00+08:00'};
+  const fresh:Row={...a,id:'continuous-writer',fetched_at:'2026-10-26T22:50:00+08:00',published_at:'2026-10-26T22:00:00+08:00',original_article_published_at:'2026-10-26T22:00:00+08:00'};
   store.run('INSERT INTO articles VALUES (?,?,?)',fresh.id,fresh.content_fingerprint,pyjson(fresh));assess(store,clock);
   let gets=0,posts=0;t.mock.method(globalThis,'fetch',(async(_u:any,options:any)=>{if(options?.method==='POST')posts++;else gets++;return new Response('pricing unavailable',{status:503});}) as typeof fetch);
   const permitted=await enrich(store);assert.equal(permitted.status,'processed_or_pending');assert.equal(permitted.jobs?.[0]?.status,'official_rules_unconfirmed');assert.equal(gets,2);assert.equal(posts,0);
