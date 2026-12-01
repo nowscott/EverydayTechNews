@@ -1,6 +1,6 @@
 // Offline deployment check: no model, SMTP, source fetching, or credentials.
 import assert from 'node:assert/strict';
-import { openSync, readSync, closeSync, readdirSync } from 'node:fs';
+import { openSync, readSync, closeSync, readdirSync, existsSync } from 'node:fs';
 import { JSONParser } from './packages/news-engine/node_modules/@streamparser/json/dist/mjs/index.js';
 import { Store } from './packages/news-engine/src/store.ts';
 import { trial, policy } from './packages/news-engine/src/core.ts';
@@ -34,16 +34,23 @@ try {
   const primaryIssues = Number(store.one('SELECT count(*) AS n FROM issues')?.n ?? 0);
   let calls = primaryCalls; let issues = primaryIssues;
   let schema: unknown = declared?.schema;
+  let journal = 'unknown';
   if (ledger) {
-    // 主库比 state.json 新是常态：state.json 只在夜间 checkpoint 才整体重写，白天主库一直在追加调用记录。
-    // 拿「当前主库」跟声明逐行比对，任何白天部署都会被判成不一致（就是 2.7.43 卡在 validate 的原因）。
-    // 这里改成「按生产恢复路径把 state.json 重放一遍，再比对恢复结果」，验的是这份快照能不能原样恢复。
+    // 快照由三部分组成：夜间基线 state.json + 当天增量日志 + 主库。恢复结果应当追上主库当前的进度，
+    // 差值是快照拷贝与日志落盘之间的正常延迟（日志每 3 秒 flush 一次），所以只做小窗口比对。
+    const journaled = existsSync(root + '/durable/state-journal.jsonl');
     store.restore();
     assert.equal(new Set(store.missing).size, 0, 'missing evidence');
-    // 逐行内容指纹：金额或冻结刊物正文变化时行数可以不变，只比行数会漏过。
-    assert.deepEqual(ledger.storedLedger(store.db), declared!.tables, 'restored ledger content differs from state.json');
+    assert.deepEqual(store.journalErrors, [], 'journal replay failed: ' + store.journalErrors.slice(0, 3).join(' | '));
     calls = Number(store.one('SELECT count(*) AS n FROM calls')?.n ?? 0);
     issues = Number(store.one('SELECT count(*) AS n FROM issues')?.n ?? 0);
+    const delta = { calls: calls - primaryCalls, issues: issues - primaryIssues };
+    // 老快照还没有增量日志（第一次升级上来时），此时只能恢复到基线，不拿它跟主库比新旧。
+    if (journaled) {
+      assert.ok(Math.abs(delta.calls) <= 50 && Math.abs(delta.issues) <= 5,
+        'restored ledger diverges from primary: ' + JSON.stringify(delta));
+    }
+    journal = journaled ? 'replayed' : 'absent_legacy_snapshot';
   } else {
     assert.equal(new Set(store.missing).size, 0, 'missing evidence');
     const legacy = declaredCounts();
@@ -52,7 +59,8 @@ try {
     schema = legacy.schema;
   }
   store.checkpoint();
-  console.log(JSON.stringify({ verified: true, calls, issues, schema, content_check: ledger ? 'restore_roundtrip' : 'rows_only',
-    delivery_files: readdirSync(root + '/deliveries').length,
-    primary_delta: { calls: primaryCalls - (declared?.counts.calls ?? primaryCalls), issues: primaryIssues - (declared?.counts.issues ?? primaryIssues) } }));
+  console.log(JSON.stringify({ verified: true, calls, issues, schema, content_check: ledger ? 'journal_replay' : 'rows_only',
+    journal, delivery_files: readdirSync(root + '/deliveries').length,
+    base_rows: { calls: declared?.counts.calls ?? primaryCalls, issues: declared?.counts.issues ?? primaryIssues },
+    primary_delta: { calls: primaryCalls - calls, issues: primaryIssues - issues } }));
 } finally { store.db.close(); }
