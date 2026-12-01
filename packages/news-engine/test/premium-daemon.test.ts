@@ -19,13 +19,11 @@ test('白天 07-22 点每 30 分钟', () => {
   assert.equal(dueAtPremium(at(16, 15)), false);
 });
 
-test('夜间只在 23:00 与 03:00 跑', () => {
-  assert.equal(dueAtPremium(at(23, 0)), true);
-  assert.equal(dueAtPremium(at(3, 0)), true);
-  for (const h of [23, 0, 1, 2, 3]) {
-    assert.equal(dueAtPremium(at(h, 30)), false, `${h}:30 不应触发`);
+test('夜间 23:00-04:00 每 15 分钟跑一轮写稿', () => {
+  for (const [h, m] of [[23, 0], [23, 15], [23, 45], [0, 0], [0, 15], [2, 45], [3, 0], [3, 45]]) {
+    assert.equal(dueAtPremium(at(h, m)), true, `${h}:${m} 应触发`);
   }
-  assert.equal(dueAtPremium(at(0, 0)), false);
+  for (const [h, m] of [[23, 5], [0, 20], [2, 50]]) assert.equal(dueAtPremium(at(h, m)), false, `${h}:${m} 不应触发`);
 });
 
 test('quietNow 覆盖 23:00-03:59', () => {
@@ -38,7 +36,7 @@ test('nextRun 对齐到下一个节奏边界', () => {
   assert.equal(hm(nextRun(at(4, 1))), '04:05');
   assert.equal(hm(nextRun(at(6, 14, 30))), '06:15');
   assert.equal(hm(nextRun(at(22, 31))), '23:00');
-  assert.equal(hm(nextRun(at(23, 1))), '03:00');
+  assert.equal(hm(nextRun(at(23, 1))), '23:15');
   assert.equal(hm(nextRun(at(2, 59))), '03:00');
 });
 
@@ -53,7 +51,7 @@ test('nextRun 永远晚于当前时刻且清零秒', () => {
 });
 
 test('policy 文案与节奏一致', () => {
-  assert.equal(policy(), '04-06:05m,06:30,07-23:30m,night:23:00/03:00');
+  assert.equal(policy(), '04-06:05m,06:30,07-23:30m,night:23-04:15m');
 });
 
 test('锁里的 pid 必须确认是调度进程', () => {

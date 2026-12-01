@@ -109,7 +109,7 @@ test('morning lifecycle prepares early, sends at 0640/0830, and performs no work
       const calls: string[] = []; const clock = new Date('2026-10-19T' + time + ':00+08:00');
       const deps: any = { collect: async () => { calls.push('collect'); }, assess: () => {}, enrich: async () => { calls.push('enrich'); }, compose: () => { calls.push('compose'); return { id: 'today' }; }, deliver: async () => { calls.push('deliver'); return { status: 'smtp_accepted' }; } };
       await morningTick(store, clock, deps);
-      assert.equal(calls.includes('enrich'), time === '05:07');
+      assert.equal(calls.includes('enrich'), ['04:07', '05:07'].includes(time));
       assert.equal(calls.includes('deliver'), ['06:40', '08:30'].includes(time));
       if (time === '09:00') assert.deepEqual(calls, []);
       assert.equal(morningTime(clock), time !== '09:00');

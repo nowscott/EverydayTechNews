@@ -11,7 +11,7 @@
   "edition_maximum": 20,
   "candidate_target": 30,
   "lead_count": 5,
-  "new_versions_per_day": 100,
+  "new_versions_per_day": 160,
   "processing_limit_mode": "daily_versions_and_budget",
   "batch_size": 4,
   "broad_topics": [
@@ -42,5 +42,6 @@
     }
   },
   "selection_window": "rolling_24h",
-  "reuse_previous_day_samples": true
+  "reuse_previous_day_samples": true,
+  "night_batch_size": 6
 }

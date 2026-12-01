@@ -52,7 +52,8 @@ test('scheduled enrich uses the configured continuous deadline after the legacy 
  try{
   assert.equal(due(store).enrich,true);
   const outcome=await enrich(store);
-  assert.equal(outcome.status,'processed_or_pending');assert.equal(outcome.calls,0);
+  // 04:00 之后是审稿窗口，不再写新稿；无队列时这一轮什么都不做。
+  assert.equal(outcome.status,'review_only_after_04');assert.equal(outcome.calls,0);
   assert.equal(requests,0);assert.equal(store.all('SELECT * FROM calls').length,0);
  }finally{close();t.mock.timers.reset();}
 });
@@ -66,7 +67,7 @@ test('scheduled enrich still blocks expired fixed trials, disabled models and wi
   atomic(root+'/trial.json',{...config,model_enabled:false});
   assert.equal((await enrich(store)).status,'trial_or_model_disabled_or_expired');
   atomic(root+'/trial.json',config);
-  for(const at of ['2026-10-26T04:59:59+08:00','2026-10-26T06:12:00+08:00','2026-10-26T09:00:00+08:00']){
+  for(const at of ['2026-10-26T22:59:59+08:00','2026-10-26T06:12:00+08:00','2026-10-26T09:00:00+08:00']){
    t.mock.timers.setTime(new Date(at).getTime());
    assert.equal((await enrich(store)).status,'outside_window_or_margin');assert.equal(due(store).enrich,false);
   }

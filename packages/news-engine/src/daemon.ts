@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** 夜间（23:00–03:59）降到每 3 小时一轮，白天保持 30 分钟，早高峰 15 分钟。 */
+/** 夜间 23:00–04:00 是写稿时段，按 15 分钟一轮推进；03:00 仍是维护轮。 */
 export function quietNow(at: Date = new Date()): boolean { const hour = at.getHours(); return hour >= 23 || hour < 4; }
 
 export function dueAtPremium(at: Date): boolean {
@@ -14,8 +14,8 @@ export function dueAtPremium(at: Date): boolean {
   if (hour >= 4 && hour < 6) return minute % 5 === 0;
   if (hour === 6) return minute <= 15 ? minute % 5 === 0 : minute === 30;
   if (hour >= 7 && hour < 23) return minute % 30 === 0;
-  // 23、0、1、2、3 点：只在整点跑，即 23:00、03:00（跨 0 点由整点自然覆盖）。
-  return minute === 0 && (hour === 23 || hour === 3);
+  // 23:00–04:00 写稿时段：每 15 分钟一轮，把写稿摊到整夜，04:00 之后只审稿。
+  return minute % 15 === 0;
 }
 
 /** 锁里的 pid 必须真的是调度进程；容器重启后旧 pid 常被别的进程复用。 */
@@ -46,7 +46,7 @@ export function nextRun(from: Date): Date {
 }
 
 export function policy(): string {
-  return '04-06:05m,06:30,07-23:30m,night:23:00/03:00';
+  return '04-06:05m,06:30,07-23:30m,night:23-04:15m';
 }
 
 interface Options { data: string; once: boolean; timeoutMs: number }

@@ -3,7 +3,7 @@
   "verified_on": "2026-10-18",
   "valid_until": null,
   "timezone": "Asia/Shanghai",
-  "window_start": "05:00",
+  "window_start": "23:00",
   "window_end": "06:15",
   "stop_new_before_seconds": 180,
   "request_deadline_seconds": 90,
