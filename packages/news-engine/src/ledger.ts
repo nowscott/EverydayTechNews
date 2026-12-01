@@ -51,7 +51,7 @@ export function tableFingerprint(rows: Row[]): string {
 }
 
 /** state.json 里声明的内容指纹（流式读取，不再整体 JSON.parse）。 */
-export function declaredLedger(state: string, tables: string[] = [...LEDGER_TABLES]): { schema: unknown; tables: Record<string, string> } {
+export function declaredLedger(state: string, tables: string[] = [...LEDGER_TABLES]): { schema: unknown; tables: Record<string, string>; counts: Record<string, number> } {
   const rows: Record<string, Row[]> = Object.fromEntries(tables.map(table => [table, []]));
   let schema: unknown;
   const parser = new JSONParser({ paths: ['$.schema_version', '$.tables.*', ...tables.map(table => '$.tables.' + table + '.*')], keepStack: false });
@@ -71,7 +71,7 @@ export function declaredLedger(state: string, tables: string[] = [...LEDGER_TABL
   const fd = openSync(state, 'r'); const buffer = Buffer.allocUnsafe(256 * 1024);
   try { let size: number; while ((size = readSync(fd, buffer, 0, buffer.length, null)) > 0) parser.write(buffer.subarray(0, size)); if (!parser.isEnded) parser.end(); }
   finally { closeSync(fd); }
-  return { schema, tables: Object.fromEntries(tables.map(table => [table, tableFingerprint(rows[table])])) };
+  return { schema, tables: Object.fromEntries(tables.map(table => [table, tableFingerprint(rows[table])])), counts: Object.fromEntries(tables.map(table => [table, rows[table].length])) };
 }
 
 /** SQLite 里的实际内容指纹；与 declaredLedger 用同一套规范化，可直接比较。 */

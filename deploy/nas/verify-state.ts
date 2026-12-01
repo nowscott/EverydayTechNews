@@ -30,20 +30,29 @@ try {
   const config = trial(root);
   assert.equal(config.production_enabled, false);
   assert.ok(policy().daily_budget_cny <= 2);
-  assert.equal(new Set(store.missing).size, 0, 'missing evidence');
-  const calls = Number(store.one('SELECT count(*) AS n FROM calls')?.n ?? 0);
-  const issues = Number(store.one('SELECT count(*) AS n FROM issues')?.n ?? 0);
+  const primaryCalls = Number(store.one('SELECT count(*) AS n FROM calls')?.n ?? 0);
+  const primaryIssues = Number(store.one('SELECT count(*) AS n FROM issues')?.n ?? 0);
+  let calls = primaryCalls; let issues = primaryIssues;
   let schema: unknown = declared?.schema;
   if (ledger) {
+    // 主库比 state.json 新是常态：state.json 只在夜间 checkpoint 才整体重写，白天主库一直在追加调用记录。
+    // 拿「当前主库」跟声明逐行比对，任何白天部署都会被判成不一致（就是 2.7.43 卡在 validate 的原因）。
+    // 这里改成「按生产恢复路径把 state.json 重放一遍，再比对恢复结果」，验的是这份快照能不能原样恢复。
+    store.restore();
+    assert.equal(new Set(store.missing).size, 0, 'missing evidence');
     // 逐行内容指纹：金额或冻结刊物正文变化时行数可以不变，只比行数会漏过。
     assert.deepEqual(ledger.storedLedger(store.db), declared!.tables, 'restored ledger content differs from state.json');
+    calls = Number(store.one('SELECT count(*) AS n FROM calls')?.n ?? 0);
+    issues = Number(store.one('SELECT count(*) AS n FROM issues')?.n ?? 0);
   } else {
+    assert.equal(new Set(store.missing).size, 0, 'missing evidence');
     const legacy = declaredCounts();
     assert.equal(calls, legacy.counts.calls, 'state calls count differs from sqlite');
     assert.equal(issues, legacy.counts.issues, 'state issues count differs from sqlite');
     schema = legacy.schema;
   }
   store.checkpoint();
-  console.log(JSON.stringify({ verified: true, calls, issues, schema, content_check: ledger ? 'row_hash' : 'rows_only',
-    delivery_files: readdirSync(root + '/deliveries').length }));
+  console.log(JSON.stringify({ verified: true, calls, issues, schema, content_check: ledger ? 'restore_roundtrip' : 'rows_only',
+    delivery_files: readdirSync(root + '/deliveries').length,
+    primary_delta: { calls: primaryCalls - (declared?.counts.calls ?? primaryCalls), issues: primaryIssues - (declared?.counts.issues ?? primaryIssues) } }));
 } finally { store.db.close(); }

@@ -60,3 +60,20 @@ test('行数不变时冻结刊物换掉正文引用也会改变指纹', () => {
     assert.notEqual(after.tables.issues, before.tables.issues, '正文引用变化必须体现在指纹里');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('主库比 state.json 新（白天部署的常态）时，按恢复路径重放仍与声明一致', () => {
+  const root = mkdtempSync(join(tmpdir(), 'etn-ledger-ahead-'));
+  try {
+    seed(root);
+    const declared = declaredLedger(join(root, 'durable/state.json'));
+    assert.deepEqual(declared.counts, { calls: 1, issues: 1 });
+    const store = new Store(root, false, false, { sqlitePrimary: true, lightCheckpoint: true });
+    try {
+      // checkpoint 之后主库继续追加：这正是白天主库比 state.json 新的情形。
+      store.run('INSERT INTO calls (id,day,job,reserved,cost,status) VALUES (?,?,?,?,?,?)', 2, '2026-11-26', 'job-b', 0.03, 0.02, 'settled');
+      assert.notDeepEqual(storedLedger(store.db), declared.tables, '旧口径：主库更新就会把部署判成不一致');
+      store.restore();
+      assert.deepEqual(storedLedger(store.db), declared.tables, '新口径：恢复后必须与 state.json 声明一致');
+    } finally { store.db.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
