@@ -1,5 +1,23 @@
 # 更新日志
 
+## news-engine-v2.7.44
+
+- **部署校验不再依赖 state.json 的新鲜度**：`verify-state.ts` 改成先按生产恢复路径把快照里的 `state.json` 重放一遍，再与声明逐行比对指纹；此前是直接拿在线主库和 `state.json` 比，而 `state.json` 只在夜间 checkpoint 整体重写，白天主库一直在追加，任何白天部署都会被判成 `restored ledger content differs from state.json`，最终表现为 `command_failed:docker`（12-01 连续两次卡在 validate 就是这条）。
+- **校验输出主库领先量**：`declaredLedger()` 增加 `counts`，校验结果新增 `primary_delta`（主库比声明多出的 calls/issues 行数），部署日志能直接看出快照落后了多久，`content_check` 标记改为 `restore_roundtrip`。
+- **回归测试**：新增「主库比 state.json 新（白天部署的常态）时，旧口径必然不一致、恢复后必须一致」用例。
+
+## ordinary-news-v2.7.44
+
+- 与四端同号；普通版无变化。
+
+## nas-dashboard-v2.7.44
+
+- 与四端同号；仪表盘无变化。
+
+## subscription-web-v2.7.44
+
+- 与四端同号；订阅网页无变化。
+
 ## news-engine-v2.7.43
 
 - **写稿窗口提前到前夜 23:00**：`policy.json` 的写稿窗口从 `05:00–06:15` 改为跨零点的 `23:00–06:15`，`gate()` 同时兼容旧窗口；夜间不再等 05:00 才开始，23 点后每一轮都能推进写稿。
