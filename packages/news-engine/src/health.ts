@@ -116,13 +116,18 @@ export async function checkHealth(root:string,deps:{now?:()=>Date;transport?:any
   let result:Row;try{result=inspectHealth(root,now);}catch{result={date:day(now),checked_at:stamp(now),status:'abnormal',issues:['health_state_unreadable']};}
   const directory=root+'/durable/health';mkdirSync(directory,{recursive:true,mode:0o700});atomic(directory+'/'+result.date+'.json',result);
   if(result.status!=='abnormal')return {...result,notification:'not_needed'};
-  const claim=directory+'/'+result.date+'-notification.json';if(existsSync(claim))return {...result,notification:read(claim).status};
+  // 一天一封是为了防刷屏，但不能让上午的误报把下午的新问题一起吞掉：只对「已经报过的问题类型」去重。
+  const claim=directory+'/'+result.date+'-notification.json';
+  if(existsSync(claim)){
+    const prior=read(claim);
+    if(prior.status!=='smtp_accepted'||!Array.isArray(prior.issues)||result.issues.every((i:string)=>prior.issues.includes(i)))return {...result,notification:prior.status};
+  }
   if(!process.env.SENDING_ACCOUNT||!process.env.SENDING_PASSWORD||!process.env.SERVER)return {...result,notification:'smtp_configuration_missing'};
-  atomic(claim,{status:'sending',claimed_at:stamp(now)});
+  atomic(claim,{status:'sending',claimed_at:stamp(now),issues:result.issues});
   const transport=deps.transport??nodemailer.createTransport({host:process.env.SERVER,port:465,secure:true,auth:{user:process.env.SENDING_ACCOUNT,pass:process.env.SENDING_PASSWORD},connectionTimeout:20000,greetingTimeout:20000,socketTimeout:45000,logger:false,debug:false});
   let notification='unknown_do_not_retry';
   try{const r=await transport.sendMail({from:process.env.SENDING_ACCOUNT,to:RECIPIENT,subject:'高级版早报自检｜'+result.date+' 有 '+result.issues.length+' 项需要留意',text:humanReport(result),disableFileAccess:true,disableUrlAccess:true});notification=r.accepted?.includes(RECIPIENT)?'smtp_accepted':'unknown_do_not_retry';}
   catch{/* A possibly submitted notification never auto-retries. */}finally{try{transport.close();}catch{/* SMTP acceptance survives connection shutdown errors. */}}
-  atomic(claim,{status:notification,finished_at:stamp()});return {...result,notification};
+  atomic(claim,{status:notification,finished_at:stamp(),issues:result.issues});return {...result,notification};
 }
 if(process.argv[1]?.endsWith('/health.ts'))console.log(JSON.stringify(await checkHealth(process.argv[2]??'/data')));

@@ -19,3 +19,9 @@ test('一次全部抓取失败只记一笔，连续两轮才报警',()=>{const {
  atomic(root+'/durable/source-health-history.json',{schema_version:1,snapshots:[{at:'2026-10-27T08:35:00+08:00',total:2,ok:0},{at:'2026-10-27T09:05:00+08:00',total:2,ok:0}]});
  const twice=inspectHealth(root,now());assert.ok(twice.issues.includes('all_sources_unavailable'),'连续两轮才报警');assert.ok(!twice.notices.includes('all_sources_unavailable_transient'));
 }finally{close();}});
+test('同一类问题一天只提醒一次，但下午冒出来的新问题还会再提醒',async()=>{const {root,close}=setup();const restore=env();let sent=0;try{const transport={sendMail:async()=>{sent++;return {accepted:[RECIPIENT]};},close(){}};await checkHealth(root,{now,transport});assert.equal(sent,1);
+ const again=await checkHealth(root,{now,transport});assert.equal(again.notification,'smtp_accepted');assert.equal(sent,1,'同一组问题不再重发');
+ delivered(root);atomic(root+'/deliveries/unknown.json',{issue:'test-2026-10-27-r-a',status:'unknown_do_not_retry'});
+ const third=await checkHealth(root,{now,transport});assert.ok(third.issues.includes('delivery_result_unknown_do_not_resend'));assert.equal(third.notification,'smtp_accepted');assert.equal(sent,2,'新问题类型要再发一封');
+ await checkHealth(root,{now,transport});assert.equal(sent,2,'报文里已有的问题不再重复');
+}finally{restore();close();}});
