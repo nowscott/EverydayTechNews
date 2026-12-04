@@ -1,5 +1,24 @@
 # 更新日志
 
+## news-engine-v2.7.47
+
+- **自检不再被「开机后一次抓取全失败」误报**：`all_sources_unavailable` 改成看最近两轮采集结果，只有连续两轮都抓不到才报警；单轮全失败降级成「其他记录」，邮件里写明多半是网络或代理刚起来，下一轮自动重抓。
+- **采集失败自动重抓一次**：一轮里所有信源都失败时，等 20 秒再抓一遍（`source-health.json` 新增 `retried` 标记），避免 NAS 重启后白丢一轮素材。
+- **新增采集历史**：`durable/source-health-history.json` 只留最近 8 轮的成功/失败计数，供自检判断「一次抖动」还是「持续故障」。
+- **修好 GitHub 信源**：github.blog/feed 已 301 到 blog.github.com，条目链接也随之换了域名，被白名单挡掉导致该源长期 0 篇（`feeds/github` 一直为空）。现在 `blog.github.com` 按别名归一到 `github.blog`，发布方配额、例行变更排除规则照旧生效；实测 10 篇、全部可用正文。
+
+## ordinary-news-v2.7.47
+
+- 与四端同号；普通版无变化。
+
+## nas-dashboard-v2.7.47
+
+- 与四端同号；仪表盘无变化。
+
+## subscription-web-v2.7.47
+
+- 与四端同号；订阅页无变化。
+
 ## news-engine-v2.7.46
 
 - **状态改成「基线 + 增量日志」**：`state.json` 仍然只在夜间全量重写（基线），白天的每条写操作（INSERT/UPDATE/DELETE）追加到 `durable/state-journal.jsonl`，每 3 秒批量 fsync 一次。恢复 = 读基线 + 回放日志，进程被杀最多丢 3 秒的写入；以前白天崩溃最多会丢一整天（上一次基线到崩溃之间的全部记录）。

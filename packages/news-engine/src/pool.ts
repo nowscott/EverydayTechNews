@@ -99,7 +99,7 @@ export async function collect(store: Store, workers = 4, fetcher: typeof fetch =
   const start = performance.now(); const cpu = process.cpuUsage();
   const previous = store.one("SELECT data FROM meta WHERE key='health'");
   const oldHealth: Row[] = previous ? JSON.parse(previous.data).sources ?? [] : [];
-  const results = await mapLimit(ACTIVE_SOURCES, workers, async (source): Promise<{ rows: Row[]; health: Row }> => {
+  const fetchRound = () => mapLimit(ACTIVE_SOURCES, workers, async (source): Promise<{ rows: Row[]; health: Row }> => {
     const old = oldHealth.find(r => r.source === source);
     const attempted = Date.parse(old?.last_attempt_at ?? '');
     if (old?.http_status === 429 && Number.isFinite(attempted) && Date.now() < attempted + 3600000) {
@@ -108,16 +108,27 @@ export async function collect(store: Store, workers = 4, fetcher: typeof fetch =
     const result = await fetchSource(source, store.root, fetcher);
     return { ...result, health: { ...result.health, last_attempt_at: stamp() } };
   });
+  let results = await fetchRound();
+  // 整轮全失败通常发生在开机后网络/代理还没就绪：等 20 秒重抓一次，避免白丢一轮素材。
+  let retried = false;
+  if (results.length && results.every(r => !r.health.ok)) {
+    retried = true; await new Promise(resolve => setTimeout(resolve, 20000)); results = await fetchRound();
+  }
   store.tx(() => {
     for (const result of results) for (const a of result.rows) {
       store.run('INSERT INTO observations VALUES (?,?,?,?)', a.id, a.content_fingerprint, a.source_observed_at, a.feed_sha256);
       store.run('INSERT OR IGNORE INTO articles VALUES (?,?,?)', a.id, digest(pyjson([a.content_fingerprint, a.title, a.published_at])), pyjson(a));
     }
   });
-  const used = process.cpuUsage(cpu); const health = { at: stamp(), sources: results.map(r => r.health),
+  const used = process.cpuUsage(cpu); const health = { at: stamp(), sources: results.map(r => r.health), retried,
     performance: { collection_workers: workers, wall_seconds: (performance.now() - start) / 1000, cpu_seconds: (used.user + used.system) / 1e6, source_seconds_sum: results.reduce((n, r) => n + r.health.seconds, 0) },
     coverage_gaps: [{ source: 'spacex', status: 'no_verified_accessible_official_feed', note: 'Official updates page blocked; NASA is partial coverage only' }], engine: 'typescript' };
-  store.run('INSERT OR REPLACE INTO meta VALUES (?,?)', 'health', pyjson(health)); atomic(store.root + '/source-health.json', health); store.checkpoint(); assess(store); return health;
+  store.run('INSERT OR REPLACE INTO meta VALUES (?,?)', 'health', pyjson(health)); atomic(store.root + '/source-health.json', health);
+  // 自检要区分「一次抖动」和「持续抓不到」：只留最近 8 轮的成功/失败计数。
+  const historyPath = store.root + '/durable/source-health-history.json';
+  const prior: Row[] = existsSync(historyPath) ? read(historyPath).snapshots ?? [] : [];
+  atomic(historyPath, { schema_version: 1, snapshots: [...prior, { at: health.at, total: health.sources.length, ok: health.sources.filter((s: Row) => s.ok).length, retried }].slice(-8) });
+  store.checkpoint(); assess(store); return health;
 }
 export async function enrich(store: Store): Promise<Row> {
   const config = trial(store.root); if (!active(config) || !config.model_enabled) return { status: 'trial_or_model_disabled_or_expired', calls: 0 };

@@ -24,6 +24,14 @@ export function complete(text: string): string {
   return /(?:…|\.\.\.|阅读原文|点击查看全文)\s*$/u.test(text) ? 'truncated' : 'usable_excerpt';
 }
 const form = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, x => '%' + x.charCodeAt(0).toString(16).toUpperCase()).replaceAll('%20', '+');
+// Publishers move between their own hostnames; keep one identity so the allowlist and publisher quotas still apply.
+const HOST_ALIASES: Record<string, string> = { 'blog.github.com': 'github.blog' };
+export function aliasHost(url: string): string {
+  const match = /^https:\/\/([^/?#]+)([\s\S]*)$/.exec(url);
+  if (!match) return url;
+  const alias = HOST_ALIASES[match[1].toLowerCase()];
+  return alias ? 'https://' + alias + match[2] : url;
+}
 export function canonical(value: string): string {
   const url = new URL(value); const match = /^https:\/\/([^/?#]+)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/i.exec(value);
   if (!match || url.username || url.password) throw new Error('unsafe_url');
@@ -50,7 +58,7 @@ export function parseFeed(raw: string, source: string, fetched: string): Row[] {
   $('rss > channel > item').slice(0, 100).each((_, node) => {
     const item = $(node); const val = (name: string) => item.children(name).first().text();
     try {
-      const url = canonical(val('link').trim()); const hosts = ['nasa', 'nasa_blogs'].includes(source)
+      const url = aliasHost(canonical(val('link').trim())); const hosts = ['nasa', 'nasa_blogs'].includes(source)
         ? ['www.nasa.gov', 'nasa.gov', 'science.nasa.gov', 'blogs.nasa.gov'] : [(SOURCES as Row)[source][2]];
       if (!hosts.includes(new URL(url).hostname)) return;
       if (['electrek_tesla', 'teslanorth_tesla'].includes(source) && !/tesla|cybertruck|cybercab|\bfsd\b/i.test(val('title'))) return;
