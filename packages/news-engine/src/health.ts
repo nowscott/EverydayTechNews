@@ -16,6 +16,7 @@ const ISSUE_TEXT:Record<string,{title:string,impact:string,action:string}>={
   model_cost_unknown_held:{title:'有几次模型调用没拿到费用回执',impact:'这些调用的花费算不准，账上按预留金额先占着，预算上限依然生效，不会超支。',action:'一般不用处理，后续结算会自动修正；如果连续多天出现，再查模型接口的用量返回。'},
   daily_budget_exceeded:{title:'今天的模型花费已经超过每日预算上限',impact:'取预算的闸门会自动收紧，可能少写几篇稿，但不影响已经出刊的内容。',action:'看看是不是当天重试变多；必要时把每日预算调高一点。'},
   all_sources_unavailable:{title:'所有信源今天都不可用，抓不到新文章',impact:'今天没有新素材，早报会退化成少量稿件或直接跳过。',action:'检查 NAS 的网络和代理，再看各站点的抓取是否有报错。'},
+  all_sources_unavailable_transient:{title:'最近一轮抓取全部失败，上一轮还是正常的',impact:'多数是开机后网络或代理还没起来，或者其他临时抖动；这一轮没抓到新素材，下一轮会自动重抓。',action:'一般不用处理；如果连续两轮都失败，我会再单独提醒你。'},
   health_state_unreadable:{title:'本地状态文件读不出来，这次自检本身失败了',impact:'无法判断今天早报到底有没有出，需要人工看一眼。',action:'检查 data 目录里的 state.json 和磁盘空间。'},
 };
 
@@ -61,7 +62,13 @@ export function inspectHealth(root:string,now=new Date()):Row {
   else if(unknown.length)notices.push('model_cost_unknown_held');
   const reserved=calls.reduce((n,c)=>n+Number(c.cost??c.reserved??0),0);if(reserved>Math.min(2,t.daily_budget_cny)+1e-8)issues.push('daily_budget_exceeded');
   const health=existsSync(root+'/source-health.json')?read(root+'/source-health.json'):null;
-  if(health?.sources?.length&&health.sources.every((s:Row)=>!s.ok))issues.push('all_sources_unavailable');
+  // 一次全失败多半是开机/代理抖动；只有连续两轮都抓不到才算「信源不可用」，避免半夜重启后误报一封邮件。
+  const allFailed=(h:Row)=>Boolean(h?.sources?.length)&&h.sources.every((s:Row)=>!s.ok);
+  const historyPath=root+'/durable/source-health-history.json';
+  const snapshots:Row[]=existsSync(historyPath)?(read(historyPath).snapshots??[]):[];
+  const sustained=snapshots.length>=2&&snapshots.slice(-2).every((s:Row)=>Number(s.total)>0&&Number(s.ok)===0);
+  if(sustained)issues.push('all_sources_unavailable');
+  else if(allFailed(health))notices.push('all_sources_unavailable_transient');
   // A delivered diagnostic already informs the only test recipient; don't send the same fault twice.
   const diagnostic=accepted&&edition?.kind==='diagnostic';
   return {date,checked_at:stamp(now),status:issues.length?'abnormal':diagnostic?'diagnostic_already_notified':'healthy',issues,notices,
