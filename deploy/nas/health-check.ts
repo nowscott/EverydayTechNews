@@ -54,9 +54,14 @@ function proxyProbe(envFile: string): Record<string, unknown> {
   try {
     const { proxy } = parseProxyEnv(fs.readFileSync(envFile, 'utf8'));
     if (!proxy) return { status: 'no_proxy_configured' };
-    const result = spawnSync('curl', ['-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8', '--proxy', proxy, 'https://www.ithome.com/'], { encoding: 'utf8' });
-    const code = Number(result.stdout ?? 0);
-    return { status: code >= 200 && code < 400 ? 'ok' : 'proxy_unreachable', http_code: code || null, proxy };
+    // 一次 8 秒探活碰到网络抖动就会把整个状态判成「代理挂了」；失败后再试一次、放宽到 12 秒。
+    let code = 0; let attempts = 0;
+    for (const timeout of ['8', '12']) {
+      attempts++;
+      const result = spawnSync('curl', ['-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', timeout, '--proxy', proxy, 'https://www.ithome.com/'], { encoding: 'utf8' });
+      code = Number(result.stdout ?? 0); if (code >= 200 && code < 400) break;
+    }
+    return { status: code >= 200 && code < 400 ? 'ok' : 'proxy_unreachable', http_code: code || null, proxy, attempts };
   } catch (error) { return { status: 'probe_error', error: String((error as Error).message ?? error).slice(0, 120) }; }
 }
 
