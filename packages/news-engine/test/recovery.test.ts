@@ -236,9 +236,33 @@ test('collector maintenance performs GET only, isolates source errors and bounds
   try {
     const fetcher = (async (_url: any, options: any) => { assert.notEqual(options?.method, 'POST'); active++; peak = Math.max(peak, active);
       await new Promise(r => setTimeout(r, 2)); active--; throw new Error('network unavailable'); }) as typeof fetch;
-    const report = await collect(store, 4, fetcher); assert.equal(report.sources.length, ACTIVE_SOURCES.length); assert.equal(report.sources.filter((s: Row) => s.ok).length, 0);
+    const report = await collect(store, 4, fetcher, { all: 1, partial: 1 }); assert.equal(report.sources.length, ACTIVE_SOURCES.length); assert.equal(report.sources.filter((s: Row) => s.ok).length, 0);
     assert.ok(peak <= 4 && peak > 1); assert.equal(store.one('SELECT COUNT(*) n FROM calls')!.n, 0);
     await assert.rejects(() => collect(store, 5, fetcher));
+  } finally { close(); }
+});
+test('部分信源失败会在同一轮重抓一次，并把失败源和原因写进采集历史', async () => {
+  const { store, root, close } = setup();
+  try {
+    const attempts: Record<string, number> = {};
+    const fetcher = (async (url: any) => {
+      const host = new URL(String(url)).hostname; attempts[host] = (attempts[host] ?? 0) + 1;
+      if (host === 'blogs.nvidia.com' && attempts[host] > 1) {
+        const item = '<item><title>NVIDIA 发布新芯片</title><link>https://blogs.nvidia.com/blog/x/</link><pubDate>Fri, 05 Dec 2026 01:00:00 +0800</pubDate><description><![CDATA[' + '正文'.repeat(120) + ']]></description></item>';
+        return new Response('<rss><channel>' + item + '</channel></rss>', { status: 200 });
+      }
+      return new Response('', { status: 503 });
+    }) as typeof fetch;
+    const health = await collect(store, 4, fetcher, { all: 1, partial: 1 });
+    const nvidia = health.sources.find((s: Row) => s.source === 'nvidia')!;
+    assert.equal(nvidia.ok, true, '同一轮重抓把抖动的源救回来了');
+    assert.equal(nvidia.attempt, 2);
+    assert.equal(health.retried, true);
+    assert.equal(attempts['blogs.nvidia.com'], 2, '失败的源只重抓一次');
+    const snap = JSON.parse(readFileSync(root + '/durable/source-health-history.json', 'utf8')).snapshots.at(-1);
+    assert.equal(snap.total, ACTIVE_SOURCES.length);
+    assert.ok(snap.failures.length > 0, '失败源与原因要留档');
+    assert.ok(snap.failures.every((f: Row) => f.error), '每条失败都要带原因');
   } finally { close(); }
 });
 test('offline end-to-end collection, assessment, cached composition and frozen archive', async () => {
@@ -254,7 +278,7 @@ test('offline end-to-end collection, assessment, cached composition and frozen a
       }).join('');
       return new Response(`<rss><channel>${entries}</channel></rss>`, { status: 200 });
     }) as typeof fetch;
-    const health = await collect(store, 4, fetcher); assert.equal(health.sources.filter((s: Row) => s.ok).length, 1);
+    const health = await collect(store, 4, fetcher, { all: 1, partial: 1 }); assert.equal(health.sources.filter((s: Row) => s.ok).length, 1);
     assert.equal(store.one('SELECT COUNT(*) n FROM articles')!.n, 20);
     // Fix observation time independently of the calendar date on the CI host.
     for (const row of store.all('SELECT id,fingerprint,data FROM articles')) {

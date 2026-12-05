@@ -94,7 +94,7 @@ export function assess(store: Store, now = new Date()) {
   // Sort after legacy timestamped reports so the dashboard reads this day's latest snapshot.
   atomic(store.root + '/durable/assessments/' + day(now).replaceAll('-', '') + '235959999999.json', report); store.checkpoint(); return report;
 }
-export async function collect(store: Store, workers = 4, fetcher: typeof fetch = fetch) {
+export async function collect(store: Store, workers = 4, fetcher: typeof fetch = fetch, waits: { all: number; partial: number } = { all: 20000, partial: 5000 }) {
   if (!Number.isInteger(workers) || workers < 1 || workers > 4) throw new Error('collection_workers_must_be_1_to_4');
   const start = performance.now(); const cpu = process.cpuUsage();
   const previous = store.one("SELECT data FROM meta WHERE key='health'");
@@ -109,10 +109,21 @@ export async function collect(store: Store, workers = 4, fetcher: typeof fetch =
     return { ...result, health: { ...result.health, last_attempt_at: stamp() } };
   });
   let results = await fetchRound();
-  // 整轮全失败通常发生在开机后网络/代理还没就绪：等 20 秒重抓一次，避免白丢一轮素材。
+  // 失败重抓一次：整轮全失败多半是开机后网络/代理还没起来（等 20 秒），部分失败是上游抖动（等 5 秒）。
+  // 03:00 那种「14 个源在 5 秒内一起超时、下一轮又全好」的网络抖动，靠这一次重抓就能补回来。
   let retried = false;
-  if (results.length && results.every(r => !r.health.ok)) {
-    retried = true; await new Promise(resolve => setTimeout(resolve, 20000)); results = await fetchRound();
+  // 冷却中的源（429 等）不重抓，否则等于绕过了限流退避。
+  const failed = results.filter(r => !r.health.ok && !r.health.skipped).map(r => String(r.health.source));
+  if (failed.length) {
+    retried = true;
+    const total = results.length;
+    await new Promise(resolve => setTimeout(resolve, failed.length === total ? waits.all : waits.partial));
+    const again = await mapLimit(failed, Math.min(workers, 2), async (source): Promise<{ rows: Row[]; health: Row }> => {
+      const result = await fetchSource(source, store.root, fetcher);
+      return { ...result, health: { ...result.health, last_attempt_at: stamp(), attempt: 2 } };
+    });
+    const bySource = new Map(again.map(r => [String(r.health.source), r]));
+    results = results.map(r => bySource.get(String(r.health.source)) ?? r);
   }
   store.tx(() => {
     for (const result of results) for (const a of result.rows) {
@@ -127,7 +138,9 @@ export async function collect(store: Store, workers = 4, fetcher: typeof fetch =
   // 自检要区分「一次抖动」和「持续抓不到」：只留最近 8 轮的成功/失败计数。
   const historyPath = store.root + '/durable/source-health-history.json';
   const prior: Row[] = existsSync(historyPath) ? read(historyPath).snapshots ?? [] : [];
-  atomic(historyPath, { schema_version: 1, snapshots: [...prior, { at: health.at, total: health.sources.length, ok: health.sources.filter((s: Row) => s.ok).length, retried }].slice(-8) });
+  // 只记计数会让事后排查卡住（03:00 那轮为什么掉了 14 个源就无从对证），顺手记下失败源和原因。
+  const failures = health.sources.filter((s: Row) => !s.ok).map((s: Row) => ({ source: s.source, error: s.error ?? null, http_status: s.http_status ?? null, seconds: Math.round(Number(s.seconds ?? 0) * 100) / 100 }));
+  atomic(historyPath, { schema_version: 2, snapshots: [...prior, { at: health.at, total: health.sources.length, ok: health.sources.filter((s: Row) => s.ok).length, retried, failures }].slice(-8) });
   store.checkpoint(); assess(store); return health;
 }
 export async function enrich(store: Store): Promise<Row> {

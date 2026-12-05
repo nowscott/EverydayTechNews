@@ -38,7 +38,7 @@ test('rate-limited sources cool down without extending the deadline on skipped c
       return new Response('', { status: 429 });
     }) as typeof fetch;
     for (let i = 0; i < 2; i++) {
-      const health = await collect(store, 4, fetcher);
+      const health = await collect(store, 4, fetcher, { all: 1, partial: 1 });
       const source = health.sources.find((r: any) => r.source === 'ithome');
       assert.ok(source);
       assert.equal(source.skipped, true); assert.equal(source.last_attempt_at, attempted);
