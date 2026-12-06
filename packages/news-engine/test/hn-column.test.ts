@@ -1,0 +1,44 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {extractGenericArticle} from '../src/hn-publishers.ts';
+import {fetchSource} from '../src/sources.ts';
+const body='这是一个用来验证通用正文抽取的长段落，内容重复多次以便超过八百字符的准入门槛。';
+const article=(extra:string)=>`<html><head>${extra}<link rel="canonical" href="https://example.com/post"></head><body><nav>导航</nav><article><h1>标题</h1>${Array.from({length:40},()=>`<p>${body}</p>`).join('')}</article></body></html>`;
+test('通用正文抽取只认页面自带的发布时间',()=>{
+ const a:any={url:'https://example.com/post'};
+ const ok=extractGenericArticle(article('<meta property="article:published_time" content="2026-12-05T10:00:00+08:00">'),a);
+ assert.equal(ok.body_probe_status,'parsed');assert.equal(ok.publication_raw,'2026-12-05T10:00:00+08:00');assert.equal(ok.publisher_host,'example.com');
+ assert.match(String(ok.raw_article_html),/<p>/);assert.doesNotMatch(String(ok.raw_article_html),/<nav/);
+ const ld=extractGenericArticle(article('<script type="application/ld+json">'+JSON.stringify({'@type':'Article',datePublished:'2026-12-04T02:00:00Z'})+'</script>'),a);
+ assert.equal(ld.publication_raw,'2026-12-04T02:00:00Z');
+ // 读不到时间、正文过短、付费墙三种都不能准入，也不允许回退到投稿时间。
+ assert.equal(extractGenericArticle(article(''),a).body_probe_status,'publication_timestamp_unconfirmed');
+ assert.equal(extractGenericArticle(article('<meta name="datePublished" content="2026-12-05">'),a).body_probe_status,'publication_timestamp_unconfirmed');
+ const short=extractGenericArticle('<html><head><meta property="article:published_time" content="2026-12-05T10:00:00+08:00"></head><body><article><p>太短</p></article></body></html>',a);
+ assert.equal(short.body_probe_status,'article_body_too_short');
+ const paywall=extractGenericArticle(article('<meta property="article:published_time" content="2026-12-05T10:00:00+08:00"><div data-paywall="1"></div>'),a);
+ assert.equal(paywall.body_probe_status,'restricted_content');
+ const mismatch=`<html><head><meta property="article:published_time" content="2026-12-05T10:00:00+08:00"><link rel="canonical" href="https://example.com/other"></head><body><article>${Array.from({length:40},()=>`<p>${body}</p>`).join('')}</article></body></html>`;
+ assert.equal(extractGenericArticle(mismatch,a).body_probe_status,'canonical_mismatch');
+});
+test('HN 高分投稿会做一次通用正文探测并标成 HN 精选，低分投稿仍然不抓',async()=>{
+ const root=mkdtempSync(tmpdir()+'/hn-column-');let bodies=0;
+ try{
+  const fetcher=(async(value:any)=>{
+   const u=String(value);
+   if(u.endsWith('/topstories.json'))return Response.json([1,2]);
+   if(u.endsWith('/newstories.json'))return Response.json([]);
+   if(/\/item\/\d+\.json$/.test(u)){const id=Number(u.match(/item\/(\d+)/)![1]);
+    return Response.json({id,type:'story',title:id===1?'A long read about compilers':'Small link',url:id===1?'https://example.com/post':'https://example.org/x',score:id===1?420:12,time:Math.floor(Date.now()/1000)-600});}
+   bodies++;
+   return new Response(article('<meta property="article:published_time" content="2026-12-05T10:00:00+08:00">'),{headers:{'Content-Type':'text/html'}});
+  }) as typeof fetch;
+  const {rows}=await fetchSource('hackernews',root,fetcher);
+  const pick=rows.find(a=>a.url==='https://example.com/post')!;
+  assert.equal(bodies,1);assert.equal(pick.column,'hn_pick');assert.equal(pick.body_probe_status,'parsed');
+  assert.equal(pick.content_status,'usable_excerpt');assert.equal(pick.published_time_kind,'linked_article_publication');
+  assert.equal(rows.find(a=>a.url==='https://example.org/x')!.body_probe_status,'publisher_not_allowlisted');
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

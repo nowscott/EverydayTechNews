@@ -49,7 +49,11 @@ export function candidates(store: Store, cutoff: string, target = Number.MAX_SAF
     articles.push(a);
   }
   const [chosen, rejected] = select(articles, cutoff, false, target, minimum); const approved: Row[] = [];
-  for (const a of chosen) {
+  // 「HN 精选」一天最多一篇，多出来的候选退回池子留给下一期，不占正刊名额。
+  const picks = chosen.filter(a => a.column === 'hn_pick').sort((x, y) => Number(y.community_score ?? 0) - Number(x.community_score ?? 0));
+  for (const extra of picks.slice(1)) rejected.push({ id: extra.id, content_fingerprint: extra.content_fingerprint, title: extra.title, reason: 'column_capacity' });
+  const picked = picks.length ? new Set([picks[0].id]) : new Set<string>();
+  for (const a of chosen) { if (a.column === 'hn_pick' && !picked.has(a.id)) continue;
     if (a.update_review_required) {
       if (!a.prior_evidence?.length) {
         rejected.push({ id: a.id, content_fingerprint:a.content_fingerprint, reason: 'update_prior_evidence_missing' }); continue;
