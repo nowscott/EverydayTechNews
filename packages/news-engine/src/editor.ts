@@ -59,10 +59,12 @@ export function select(input: Row[], cutoff: string, sample = false, target?: nu
   const ordered = [...latest.values()].sort((a, b) => evidencePriority(b) - evidencePriority(a) || evaluate(b as Article, cutoff, preferences()).score - evaluate(a as Article, cutoff, preferences()).score || compareText(b.published_at, a.published_at));
   for (const a of ordered) {
     const published = microtimestamp(a.published_at); let reason: string | null = null;
+    // 「HN 精选」是长文推荐而不是当日新闻，放宽到一周内；其余条目仍按 24 小时。
+    const freshness = a.column === 'hn_pick' ? 7n * 86400000000n : 86400000000n;
     if (microtimestamp(a.fetched_at) > clock) reason = 'fetched_after_cutoff';
     else if (published > clock) reason = 'future_publication';
-    else if (!sample && published < clock - 86400000000n) {
-      if (a.update_review_required && microtimestamp(a.fetched_at) >= clock - 86400000000n) a.timeliness = 'older_publication_recent_content_change_pending_review';
+    else if (!sample && published < clock - freshness) {
+      if (a.update_review_required && microtimestamp(a.fetched_at) >= clock - freshness) a.timeliness = 'older_publication_recent_content_change_pending_review';
       else reason = 'old_news';
     }
     if (!reason) {

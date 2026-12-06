@@ -69,7 +69,15 @@ export function freezeIssue(store: Store, issue: Row, records: Row[]) {
   atomic(out + '/comparison.json', store.shrink({ issue, records, sendable_count: 0, cost_is_estimate: true }));
   atomic(out + '/ranking.json', { version: VERSION, selected: issue.articles.map((a: Row) => ({ id: a.id, domain: a.domain, domain_analysis: a.domain_analysis, ranking: a.ranking })), rejected: issue.rejected });
   const frozen = store.shrink(issue); atomic(out + '/edition.json', frozen);
-  store.run('INSERT INTO issues VALUES (?,?)', issue.id, JSON.stringify(issue)); store.checkpoint(); return frozen;
+  store.run('INSERT INTO issues VALUES (?,?)', issue.id, JSON.stringify(issue)); store.checkpoint();
+  // 记下这一期用过的「HN 精选」，供下一期去重：同一链接永不复用，同一站点 14 天内不再出现。
+  const usedPicks = issue.articles.filter((a: Row) => a.column === 'hn_pick');
+  if (usedPicks.length) {
+    const ledger = root + '/durable/hn-picks.json';
+    const prior = (() => { try { return read(ledger).picks ?? []; } catch { return []; } })();
+    atomic(ledger, { picks: [...prior, ...usedPicks.map((a: Row) => ({ date: issue.generation_cutoff ?? stamp(), url: a.url, host: a.publisher_host ?? null }))].slice(-120) });
+  }
+  return frozen;
 }
 
 export type DeliveryDeps = { transport?: any; now?: () => Date; authorize?: () => Promise<boolean>; subscribers?: () => Promise<string[]> };
