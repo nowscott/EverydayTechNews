@@ -40,5 +40,8 @@ test('HN 高分投稿会做一次通用正文探测并标成 HN 精选，低分�
   assert.equal(bodies,1);assert.equal(pick.column,'hn_pick');assert.equal(pick.body_probe_status,'parsed');
   assert.equal(pick.content_status,'usable_excerpt');assert.equal(pick.published_time_kind,'linked_article_publication');
   assert.equal(rows.find(a=>a.url==='https://example.org/x')!.body_probe_status,'publisher_not_allowlisted');
+  // 同一地址 12 小时内不重复抓：第二轮沿用上次结论，省下的预算继续往后推进。
+  const second=await fetchSource('hackernews',root,fetcher);assert.equal(bodies,1);
+  assert.equal(second.rows.find(a=>a.url==='https://example.com/post')!.body_probe_status,'parsed');
  }finally{rmSync(root,{recursive:true,force:true});}
 });
