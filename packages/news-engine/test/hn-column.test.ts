@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {extractGenericArticle} from '../src/hn-publishers.ts';
 import {fetchSource} from '../src/sources.ts';
@@ -42,6 +42,9 @@ test('HN 高分投稿会做一次通用正文探测并标成 HN 精选，低分�
   assert.equal(pick.content_status,'usable_excerpt');assert.equal(pick.published_time_kind,'linked_article_publication');
   assert.equal(rows.find(a=>a.url==='https://example.org/x')!.body_probe_status,'publisher_not_allowlisted');
   // 同一地址 12 小时内不重复抓：第二轮沿用上次结论，省下的预算继续往后推进。
+  // 缓存绝不能落在 feeds/ 里：那里的一切都会被 Store 当成不可变证据，改写会触发 evidence_hash_conflict。
+  assert.equal(existsSync(root+'/feeds/hackernews/probes.json'),false);
+  assert.equal(existsSync(root+'/transient/hn-probes.json'),true);
   const second=await fetchSource('hackernews',root,fetcher);assert.equal(bodies,1);
   assert.equal(second.rows.find(a=>a.url==='https://example.com/post')!.body_probe_status,'parsed');
  }finally{rmSync(root,{recursive:true,force:true});}

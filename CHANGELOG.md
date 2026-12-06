@@ -1,5 +1,21 @@
 # 更新日志
 
+## news-engine-v2.7.54
+
+- **修复 2.7.52 的致命回归**：探测结论缓存原来写在 `feeds/hackernews/probes.json`，而 `feeds/` 下的每个文件都会被 Store 登记为不可变证据，同一路径改写就在 checkpoint 时抛 `evidence_hash_conflict`。结果是从 12:30 起每一轮 tick 都在收尾 checkpoint 时崩掉（ticks 停在 2、failures 14），新版本部署也在候选镜像自检时被同一错误拦住。现在缓存移到 `transient/hn-probes.json`（可变、按天回收，不进证据清单），并加回归断言锁死「feeds/ 下不得出现这张缓存」。
+
+## ordinary-news-v2.7.54
+
+- 与四端同号；普通版无变化。
+
+## nas-dashboard-v2.7.54
+
+- 与四端同号；管理台无变化。
+
+## subscription-web-v2.7.54
+
+- 与四端同号；订阅页无变化。
+
 ## news-engine-v2.7.53
 
 - **「HN 精选」放宽到一周内**：专栏是长文推荐，不是当日新闻。此前它跟正刊共用 24 小时门槛，实测今天 HN 头部没有一条「24 小时内 + 有机器可读发布时间 + 长文」，专栏必然空缺。现在只有 `column: hn_pick` 的条目按 7 天判定，正刊仍严格 24 小时，旧闻照旧被拦（新增测试固定两种口径）。

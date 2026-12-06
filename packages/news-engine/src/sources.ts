@@ -160,7 +160,9 @@ function probeMemo(path: string): Row {
 }
 async function supplementHn(rows: Row[], folder: string, fetcher: typeof fetch, deadline: number) {
   const now = Date.now(); let admitted = 0; let generic = 0;
-  const memoPath = `${folder}/feeds/hackernews/probes.json`; const memo = probeMemo(memoPath);
+  // 探测结论是可变缓存，必须放在非证据目录：feeds/ 下的一切都会被 Store 当成不可变证据登记，
+  // 同一个路径改写会触发 evidence_hash_conflict，进而让每一轮 tick 在收尾 checkpoint 时崩掉（2.7.52 的事故）。
+  const memoPath = `${folder}/transient/hn-probes.json`; const memo = probeMemo(memoPath);
   const memoized = (a: Row) => { const entry = memo[a.url]; return entry && now - Date.parse(entry.at) < 12 * 3600000 ? entry.status : null; };
   const selected = rows.filter(a => {
     if (titleExclusion(a.title)) { a.body_probe_status = 'shared_title_filter'; return false; }
