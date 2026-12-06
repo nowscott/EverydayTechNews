@@ -1,6 +1,6 @@
 {
   "name": "@everyday-tech-news/news-engine",
-  "version": "2.7.52",
+  "version": "2.7.53",
   "private": true,
   "type": "module",
   "exports": "./src/ranking.ts",

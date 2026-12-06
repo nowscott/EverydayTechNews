@@ -37,7 +37,7 @@ export function candidates(store: Store, cutoff: string, target = Number.MAX_SAF
     if (exclusion) { reasons.push({ id: a.id, content_fingerprint:a.content_fingerprint, title: a.title, ...exclusion }); continue; }
     let reason: string | null = null;
     if (['electrek_tesla', 'teslanorth_tesla'].includes(a.source) && a.content_origin !== 'media_article_html') reason = 'media_article_body_unverified';
-    else if (floor && Date.parse(a.published_at) < Date.parse(floor)) reason = 'expires_before_next_edition';
+    else if (floor && Date.parse(a.published_at) < Date.parse(floor) && a.column !== 'hn_pick') reason = 'expires_before_next_edition';
     else if (a.evidence_expired_or_missing) reason = 'evidence_expired_or_missing';
     else if (!a.original_article_published_at && ['hn_submission', 'atom_update_not_publication', 'discovery_time_not_publication'].includes(a.published_time_kind)) reason = 'article_publication_unconfirmed';
     if (reason) { reasons.push({ id: a.id, content_fingerprint:a.content_fingerprint, reason }); continue; }
@@ -50,7 +50,15 @@ export function candidates(store: Store, cutoff: string, target = Number.MAX_SAF
   }
   const [chosen, rejected] = select(articles, cutoff, false, target, minimum); const approved: Row[] = [];
   // 「HN 精选」一天最多一篇，多出来的候选退回池子留给下一期，不占正刊名额。
-  const picks = chosen.filter(a => a.column === 'hn_pick').sort((x, y) => Number(y.community_score ?? 0) - Number(x.community_score ?? 0));
+  // 质量：分数要高于正刊门槛；去重：同一链接永不复用，同一站点 14 天内不再出现。
+  const usedPicks = (() => { try { return (read(store.root + '/durable/hn-picks.json').picks ?? []) as Row[]; } catch { return [] as Row[]; } })();
+  const hostOf = (a: Row) => String(a.publisher_host ?? (() => { try { return new URL(a.url).hostname; } catch { return ''; } })());
+  const replayed = (a: Row) => usedPicks.some(p => p.url === a.url || (p.host === hostOf(a) && Date.now() - Date.parse(p.date) < 14 * 86400000));
+  const fresh = chosen.filter(a => a.column === 'hn_pick')
+    .filter(a => { if ((a.ranking?.score ?? 0) < 62) { rejected.push({ id: a.id, content_fingerprint: a.content_fingerprint, title: a.title, reason: 'column_quality' }); return false; }
+      if (replayed(a)) { rejected.push({ id: a.id, content_fingerprint: a.content_fingerprint, title: a.title, reason: 'column_repeat' }); return false; } return true; })
+    .sort((x, y) => Number(y.community_score ?? 0) - Number(x.community_score ?? 0));
+  const picks = fresh;
   for (const extra of picks.slice(1)) rejected.push({ id: extra.id, content_fingerprint: extra.content_fingerprint, title: extra.title, reason: 'column_capacity' });
   const picked = picks.length ? new Set([picks[0].id]) : new Set<string>();
   for (const a of chosen) { if (a.column === 'hn_pick' && !picked.has(a.id)) continue;

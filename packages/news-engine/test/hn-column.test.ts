@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {extractGenericArticle} from '../src/hn-publishers.ts';
 import {fetchSource} from '../src/sources.ts';
+import {select} from '../src/editor.ts';
 const body='这是一个用来验证通用正文抽取的长段落，内容重复多次以便超过八百字符的准入门槛。';
 const article=(extra:string)=>`<html><head>${extra}<link rel="canonical" href="https://example.com/post"></head><body><nav>导航</nav><article><h1>标题</h1>${Array.from({length:40},()=>`<p>${body}</p>`).join('')}</article></body></html>`;
 test('通用正文抽取只认页面自带的发布时间',()=>{
@@ -44,4 +45,14 @@ test('HN 高分投稿会做一次通用正文探测并标成 HN 精选，低分�
   const second=await fetchSource('hackernews',root,fetcher);assert.equal(bodies,1);
   assert.equal(second.rows.find(a=>a.url==='https://example.com/post')!.body_probe_status,'parsed');
  }finally{rmSync(root,{recursive:true,force:true});}
+});
+test('专栏可以放宽到一周内，正刊仍只收 24 小时内的新闻',()=>{
+ const make=(over:any)=>({ id:'a', content_fingerprint:'fp', title:'编译器长文复盘：寄存器分配为什么这么难', url:'https://example.com/x',
+  source:'hackernews', source_name:'Hacker News', published_at:'2026-12-01T06:00:00+08:00', fetched_at:'2026-12-06T06:10:00+08:00',
+  content_status:'usable_excerpt', text:'这是一段用于测试的正文内容，长度需要超过一百八十个字符才会被判定为可用正文。'.repeat(6), ...over });
+ const news=make({id:'news',content_fingerprint:'fp-news',title:'某公司发布新款路由器的配色方案',url:'https://example.org/y',
+  text:'这是另一段完全不同的正文内容，用来确认旧闻过滤仍然只按二十四小时生效。'.repeat(6)});
+ const [chosen,rejected]=select([make({id:'pick',content_fingerprint:'fp-pick',column:'hn_pick'}), news],'2026-12-06T06:15:00+08:00',false,20,0);
+ assert.equal(chosen.length,1); assert.equal(chosen[0].id,'pick');
+ assert.equal(rejected.find(r=>r.id==='news')!.reason,'old_news');
 });
