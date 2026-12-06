@@ -1,6 +1,6 @@
 import { load } from 'cheerio/slim';
 import { XMLValidator } from 'fast-xml-parser';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { SOURCES, DISCOVERY_ONLY_SOURCES, ENCODED_REQUIRED_SOURCES } from './constants.ts';
 import { digest, pyjson, stamp, type Row } from './core.ts';
@@ -155,8 +155,13 @@ async function supplement(rows: Row[], folder: string, fetcher: typeof fetch) {
     } catch (error) { if (storageError(error)) throw error; a.body_probe_status = 'fetch_or_parse_failed'; }
   }
 }
+function probeMemo(path: string): Row {
+  try { const value = JSON.parse(readFileSync(path, 'utf8')); return value && typeof value === 'object' ? value : {}; } catch { return {}; }
+}
 async function supplementHn(rows: Row[], folder: string, fetcher: typeof fetch, deadline: number) {
   const now = Date.now(); let admitted = 0; let generic = 0;
+  const memoPath = `${folder}/feeds/hackernews/probes.json`; const memo = probeMemo(memoPath);
+  const memoized = (a: Row) => { const entry = memo[a.url]; return entry && now - Date.parse(entry.at) < 12 * 3600000 ? entry.status : null; };
   const selected = rows.filter(a => {
     if (titleExclusion(a.title)) { a.body_probe_status = 'shared_title_filter'; return false; }
     if (now - Date.parse(a.source_submitted_at) > 86400000 || Date.parse(a.source_submitted_at) > now) { a.body_probe_status = 'old_submission'; return false; }
@@ -168,6 +173,8 @@ async function supplementHn(rows: Row[], folder: string, fetcher: typeof fetch, 
     }
     // 未在白名单里的站点，只对当日高分投稿做一次通用正文探测：读到原文自带的发布时间才准入，读不到照旧丢弃。
     if (!hnPublisher(a.url) && !materialRequest(a.url)) {
+      const known = memoized(a);
+      if (known) { a.body_probe_status = known; return false; }
       if ((a.community_score ?? 0) < Number(hnConfig.generic_min_score) || generic >= Number(hnConfig.generic_maximum_body_fetches)) { a.body_probe_status = 'publisher_not_allowlisted'; return false; }
       generic++; a.probe_mode = 'generic'; return true;
     }
@@ -185,6 +192,7 @@ async function supplementHn(rows: Row[], folder: string, fetcher: typeof fetch, 
       const path = `${folder}/feeds/hackernews/${digest(raw)}.html`; mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, raw);
       a.body_snapshot = path;
       const result = material?parseMaterial(raw.toString('utf8'),material):publishable?extractHnPublisher(raw.toString('utf8'), a):extractGenericArticle(raw.toString('utf8'), a); a.body_probe_status = result.body_probe_status;
+      if (a.probe_mode === 'generic') memo[a.url] = { status: result.body_probe_status, at: a.body_fetched_at };
       if (result.body_probe_status !== 'parsed') return;
       const text = result.text??clean(result.raw_article_html); const published = time(result.publication_raw);
       Object.assign(a, { text, content_fingerprint: digest(text), content_status: complete(text), content_origin: result.content_origin??(a.probe_mode==='generic'?'hn_linked_article_html':'hn_linked_publisher_html'),material_kind:result.material_kind??'article_text',material_version:result.material_version??null,url:result.canonical_url??a.url,source_name:result.source_name??a.source_name,
@@ -192,8 +200,12 @@ async function supplementHn(rows: Row[], folder: string, fetcher: typeof fetch, 
         fetched_at: a.body_fetched_at, publisher_host: result.publisher_host,
         ...(a.probe_mode==='generic'?{ column: 'hn_pick' }:{}),
         uncertainty: 'HN为发现来源；材料及发表时间取自原发布方。项目发布说明是作者自述，预印本摘要是论文作者陈述，均未经独立验证；社区热度不代表事实核实。' });
-    } catch (error) { if (storageError(error)) throw error; a.body_probe_status = 'body_fetch_failed'; a.body_http_status = (error as any).status ?? null; }
+    } catch (error) { if (storageError(error)) throw error; a.body_probe_status = 'body_fetch_failed'; a.body_http_status = (error as any).status ?? null;
+      if (a.probe_mode === 'generic') memo[a.url] = { status: 'body_fetch_failed', at: stamp() }; }
   });
+  // 同一轮里抓过的地址 12 小时内不再重复抓，预算因此能往前推进，而不是每轮撞同一批。
+  const entries = Object.entries(memo).sort((x, y) => String((y[1] as Row).at).localeCompare(String((x[1] as Row).at))).slice(0, 800);
+  mkdirSync(dirname(memoPath), { recursive: true }); writeFileSync(memoPath, JSON.stringify(Object.fromEntries(entries)));
 }
 async function supplementTeslaMedia(rows: Row[], folder: string, fetcher: typeof fetch, source: string) {
   const now = Date.now(); const deadline = performance.now() + 30000;

@@ -1,7 +1,7 @@
 {
   "name": "@everyday-tech-news/subscription-web",
   "private": true,
-  "version": "2.7.51",
+  "version": "2.7.52",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"tsx server/dev.ts\"",
