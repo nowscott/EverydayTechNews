@@ -1,5 +1,22 @@
 # 更新日志
 
+## news-engine-v2.7.55
+
+- **把「feeds 只能追加」这条隐性约定落成代码**：`putBulk` 里 `raw/feeds/` 开头的对象按抓取缓存处理，同一路径允许被下一次抓取覆盖；其余对象仍严格不可变。以后谁再往 `feeds/` 写可变文件，不会再变成「每轮 tick 崩一次 + 所有版本部署被卡」的连环故障。
+- **冲突信息能定位**：`evidence_hash_conflict` / `evidence_integrity_failed` 现在带上具体路径（如 `evidence_hash_conflict:responses/1.json`），不用再靠翻日志猜是哪一个对象。
+
+## ordinary-news-v2.7.55
+
+- 与四端同号；普通版无变化。
+
+## nas-dashboard-v2.7.55
+
+- 与四端同号；管理台无变化。
+
+## subscription-web-v2.7.55
+
+- 与四端同号；订阅页无变化。
+
 ## news-engine-v2.7.54
 
 - **修复 2.7.52 的致命回归**：探测结论缓存原来写在 `feeds/hackernews/probes.json`，而 `feeds/` 下的每个文件都会被 Store 登记为不可变证据，同一路径改写就在 checkpoint 时抛 `evidence_hash_conflict`。结果是从 12:30 起每一轮 tick 都在收尾 checkpoint 时崩掉（ticks 停在 2、failures 14），新版本部署也在候选镜像自检时被同一错误拦住。现在缓存移到 `transient/hn-probes.json`（可变、按天回收，不进证据清单），并加回归断言锁死「feeds/ 下不得出现这张缓存」。
