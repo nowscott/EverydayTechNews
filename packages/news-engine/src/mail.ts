@@ -12,7 +12,10 @@ import { validate, codepoints } from './model.ts';
 export const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' })[c]!);
 const write = (p: string, value: string) => writeFileSync(p, value, { mode: 0o600 });
 export function buildEmail(issue: Row, records: Row[]): [string, string] {
-  const shown = records.filter(r => r.result).slice(0, 20); const date = issue.collection_cutoff.slice(0, 10).replaceAll('-', '.');
+  const usable = records.filter(r => r.result);
+  const pick = usable.find(r => r.article.column === 'hn_pick');
+  const shown = [...usable.filter(r => r !== pick).slice(0, pick ? 19 : 20), ...(pick ? [pick] : [])];
+  const date = issue.collection_cutoff.slice(0, 10).replaceAll('-', '.');
   const sources = new Set(shown.map(r => r.article.source)).size;
   const minutes = Math.max(1, Math.round(shown.reduce((n, r) => n + codepoints(r.result.summary), 0) / 350));
   // 发送内容不再带任何测试字样：试运行与正式使用同一份文案和版式，仅收件人不同。
@@ -21,14 +24,17 @@ export function buildEmail(issue: Row, records: Row[]): [string, string] {
   const toc = shown.map((r, i) => { plain.push(`${String(i + 1).padStart(2, '0')}. ${r.result.title}`); return `<tr><td style="width:28px;color:#829177;font-size:12px;vertical-align:top;padding:7px 0">${String(i + 1).padStart(2, '0')}</td><td style="padding:6px 0;font-size:14px;line-height:1.65"><a href="${escape(r.article.url)}" style="color:#20251f;text-decoration:none">${escape(r.result.title)}</a></td></tr>`; }).join('');
   const blocks = shown.map((r, i) => {
     const a = r.article; const g = r.result; validate(g, a);
-    const label = i < 5 ? '今日重点' : '精编短讯'; const summary = i < 5 ? g.summary : g.short_summary;
+    const isPick = a.column === 'hn_pick'; const lead = i < 5 || isPick;
+    const label = isPick ? 'HN 精选' : i < 5 ? '今日重点' : '精编短讯'; const summary = lead ? g.summary : g.short_summary;
     if (!summary) throw new Error('short_summary_required');
-    const group = i === 0 || i === 5 ? `<tr><td class="pad" style="padding:32px 36px 12px"><span style="background:#d7f783;padding:5px 12px;font-size:13px;font-weight:800">${i < 5 ? '✦' : '＋'} ${label}</span></td></tr>` : '';
-    const points = i < 5 ? g.points.map((p: string) => `<p style="font-size:14px;color:#4d574c;line-height:1.8">• ${escape(p)}</p>`).join('') : '';
-    const why = i < 5 && g.why ? `<p style="padding:12px 14px;border-left:3px solid #a6ca58;background:#f6f9ee;font-size:14px;line-height:1.8"><strong>为什么值得关注</strong><br>${escape(g.why)}</p>` : '';
+    const group = isPick
+      ? `<tr><td class="pad" style="padding:34px 36px 12px"><div style="border-top:2px solid #1a2718;padding-top:18px"><span style="background:#d7f783;padding:5px 12px;font-size:13px;font-weight:800">✦ HN 精选</span><p style="margin:10px 0 0;font-size:12px;line-height:1.8;color:#66715e">今天 Hacker News 上讨论最多、且我们拿到了原文与发表时间的一篇；原文发表于 ${escape(String(a.published_at).slice(0, 10))}，不是今天的新闻。</p></div></td></tr>`
+      : i === 0 || i === 5 ? `<tr><td class="pad" style="padding:32px 36px 12px"><span style="background:#d7f783;padding:5px 12px;font-size:13px;font-weight:800">${i < 5 ? '✦' : '＋'} ${label}</span></td></tr>` : '';
+    const points = lead ? g.points.map((p: string) => `<p style="font-size:14px;color:#4d574c;line-height:1.8">• ${escape(p)}</p>`).join('') : '';
+    const why = lead && g.why ? `<p style="padding:12px 14px;border-left:3px solid #a6ca58;background:#f6f9ee;font-size:14px;line-height:1.8"><strong>为什么值得关注</strong><br>${escape(g.why)}</p>` : '';
     const pending = isApproved(a, g, policy()) ? 'AI编写及自动校验' : '未通过AI验收，不可发送';
-    plain.push('', `${i + 1} / ${label}`, g.title, summary, ...(i < 5 ? g.points : []), i < 5 ? g.why : '', `${a.source_name}${a.content_origin === 'hn_show_original_post' ? ' · 开发者自述' : ''} / ${a.published_at} 上海时间`, a.url, pending);
-    return group + `<tr><td class="pad" style="padding:18px 36px 25px"><p style="font-size:11px;color:#73816b;font-weight:700">${String(i + 1).padStart(2, '0')} / ${label}${a.domain ? ' · ' + escape(a.domain) : ''}</p><h2 style="font-size:22px;line-height:1.5;margin:0 0 14px"><a href="${escape(a.url)}" style="color:#111b12;text-decoration:none">${escape(g.title)}</a></h2><p style="font-size:16px;line-height:1.95;color:#353f35;overflow-wrap:anywhere">${escape(summary)}</p>${points}${why}<p style="font-size:11px;color:#768071;line-height:1.8">${escape(a.source_name)}${a.content_origin === 'hn_show_original_post' ? ' · 开发者自述' : ''} · ${escape(a.published_at.slice(5, 16).replace('T', ' '))}（上海时间）<br><span style="color:#8a6542">${pending}</span>　<a href="${escape(a.url)}" style="color:#526b32">阅读原文 ↗</a></p><div style="margin-top:25px;border-bottom:1px solid #e8eae3"></div></td></tr>`;
+    plain.push('', `${i + 1} / ${label}`, g.title, summary, ...(lead ? g.points : []), lead ? g.why : '', `${a.source_name}${a.content_origin === 'hn_show_original_post' ? ' · 开发者自述' : ''} / ${a.published_at} 上海时间${isPick && a.community_score ? ` / HN ${a.community_score} 分` : ''}`, isPick && a.discussion_url ? `${a.url}\nHN 讨论：${a.discussion_url}` : a.url, pending);
+    return group + `<tr><td class="pad" style="padding:18px 36px 25px"><p style="font-size:11px;color:#73816b;font-weight:700">${String(i + 1).padStart(2, '0')} / ${label}${a.domain ? ' · ' + escape(a.domain) : ''}${isPick && a.community_score ? ` · HN ${a.community_score} 分${a.discussion_url ? ` · <a href="${escape(a.discussion_url)}" style="color:#526b32">讨论</a>` : ''}` : ''}</p><h2 style="font-size:22px;line-height:1.5;margin:0 0 14px"><a href="${escape(a.url)}" style="color:#111b12;text-decoration:none">${escape(g.title)}</a></h2><p style="font-size:16px;line-height:1.95;color:#353f35;overflow-wrap:anywhere">${escape(summary)}</p>${points}${why}<p style="font-size:11px;color:#768071;line-height:1.8">${escape(a.source_name)}${a.content_origin === 'hn_show_original_post' ? ' · 开发者自述' : ''} · ${escape(a.published_at.slice(5, 16).replace('T', ' '))}（上海时间）<br><span style="color:#8a6542">${pending}</span>　<a href="${escape(a.url)}" style="color:#526b32">阅读原文 ↗</a></p><div style="margin-top:25px;border-bottom:1px solid #e8eae3"></div></td></tr>`;
   }).join('');
   const health = issue.source_health?.sources ?? [];
   const coverage = health.length ? `采集状态：${health.filter((s: Row) => s.ok).length}/${health.length} 路可用；${health.reduce((n: number, s: Row) => n + (s.discovery_only ?? 0), 0)} 条仅供发现线索，不据此补写正文。` : '采集范围有限，来源健康详情见内部审阅记录。';
