@@ -133,10 +133,17 @@ export class Store {
   putBulk(ref: string, payload: Buffer, captured = stamp()) {
     const entry = this.objects[ref];
     if (entry && Date.now() >= Date.parse(entry.expires_at)) return;
-    if (!entry) this.objects[ref] = { sha256: digest(payload), bytes: payload.length, captured_at: captured, expires_at: stamp(new Date(Date.parse(captured) + 90 * 86400000)) };
-    if (digest(payload) !== this.objects[ref].sha256) throw new Error('evidence_hash_conflict');
+    const sha = digest(payload);
+    // raw/feeds/ 只是抓取解析缓存，不是刊发证据，允许同一路径被下一次抓取覆盖；
+    // 其余对象必须不可变，冲突时报出具体路径，避免只看到一句 evidence_hash_conflict 无从下手。
+    const mutable = ref.startsWith('raw/feeds/');
+    if (!entry || (mutable && entry.sha256 !== sha)) this.objects[ref] = { sha256: sha, bytes: payload.length, captured_at: captured, expires_at: stamp(new Date(Date.parse(captured) + 90 * 86400000)) };
+    else if (sha !== entry.sha256) throw new Error('evidence_hash_conflict:' + ref);
     const path = contained(this.root + '/transient', ref);
-    if (existsSync(path) && digest(readFileSync(path)) !== this.objects[ref].sha256) throw new Error('evidence_integrity_failed');
+    if (existsSync(path) && digest(readFileSync(path)) !== sha) {
+      if (!mutable) throw new Error('evidence_integrity_failed:' + ref);
+      rmSync(path, { force: true });
+    }
     mkdirSync(dirname(path), { recursive: true });
     // 证据文件必须原子落盘：SIGKILL 落在 writeFileSync 中间会把文件截成 0 字节，下一轮恢复直接 evidence_integrity_failed。
     const temp = path + '.tmp-' + process.pid; const fd = openSync(temp, 'w', 0o600);
