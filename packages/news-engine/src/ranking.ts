@@ -57,7 +57,9 @@ export function evaluate(a: Article, cutoff: string, config: EditorialConfig): R
     if (search(pattern, a.title)) { impact = Math.max(impact, value); signals.push(reason); }
   }
   // Python timedelta retains integer microseconds before conversion to seconds.
-  const age = Math.max(0, Number(microtimestamp(cutoff) - microtimestamp(a.published_at)) / 1e6 / 3600);
+  // 「HN 精选」是长文推荐而不是当日新闻：它的价值在内容深度，不该因为原文写于几天前就被扣分。
+  const age = a.column === 'hn_pick' ? 0
+    : Math.max(0, Number(microtimestamp(cutoff) - microtimestamp(a.published_at)) / 1e6 / 3600);
   const freshness = round2(15 * Math.max(0, 1 - age / 48));
   let evidence = 13;
   const provenance = primary.has(a.source) ? 8 : 5;
@@ -85,7 +87,7 @@ export function evaluate(a: Article, cutoff: string, config: EditorialConfig): R
 
 /** Pure counterpart of ranking.choose: preserves input records without mutating them. */
 export function choose(candidates: Article[], cutoff: string, config: EditorialConfig,
-  options: { sample?: boolean; target?: number | null; minimum?: number } = {}): [RankedArticle[], Rejection[]] {
+  options: { sample?: boolean; target?: number | null; minimum?: number; exempt?: string[] } = {}): [RankedArticle[], Rejection[]] {
   const target = options.target || config.edition_maximum; // Python treats zero as default.
   if (!Number.isInteger(target) || target < 0) throw new Error('target must be a non-negative integer');
   const minimum = options.minimum ?? (options.sample ? 40 : 58);
@@ -108,7 +110,8 @@ export function choose(candidates: Article[], cutoff: string, config: EditorialC
       if (comparison < 0) index = i;
     }
     const [a] = pending.splice(index, 1);
-    if (a.ranking.score < minimum) {
+    // 专栏有自己的准入标准（讨论热度 + 长文 + 去重），不套用正刊面向「当日 AI 新闻」的分数门槛。
+    if (a.ranking.score < minimum && !(options.exempt ?? []).includes(String(a.column ?? ''))) {
       rejected.push({ id: a.id, content_fingerprint:a.content_fingerprint, title: a.title, reason: 'editorial_score_below_threshold', ranking: a.ranking }); continue;
     }
     a.ranking.selection_order = selected.length + 1; a.ranking.diversity_adjustment = 0;

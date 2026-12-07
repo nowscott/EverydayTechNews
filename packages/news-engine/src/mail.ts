@@ -28,7 +28,7 @@ export function buildEmail(issue: Row, records: Row[]): [string, string] {
     const label = isPick ? 'HN 精选' : i < 5 ? '今日重点' : '精编短讯'; const summary = lead ? g.summary : g.short_summary;
     if (!summary) throw new Error('short_summary_required');
     const group = isPick
-      ? `<tr><td class="pad" style="padding:34px 36px 12px"><div style="border-top:2px solid #1a2718;padding-top:18px"><span style="background:#d7f783;padding:5px 12px;font-size:13px;font-weight:800">✦ HN 精选</span><p style="margin:10px 0 0;font-size:12px;line-height:1.8;color:#66715e">今天 Hacker News 上讨论最多、且我们拿到了原文与发表时间的一篇；原文发表于 ${escape(String(a.published_at).slice(0, 10))}，不是今天的新闻。</p></div></td></tr>`
+      ? `<tr><td class="pad" style="padding:34px 36px 12px"><div style="border-top:2px solid #1a2718;padding-top:18px"><span style="background:#d7f783;padding:5px 12px;font-size:13px;font-weight:800">✦ HN 精选</span><p style="margin:10px 0 0;font-size:12px;line-height:1.8;color:#66715e">今天 Hacker News 上讨论最多的一篇长文，我们读到了原文与发表时间；原文发表于 ${escape(String(a.published_at).slice(0, 10))}，不是今天的新闻。</p></div></td></tr>`
       : i === 0 || i === 5 ? `<tr><td class="pad" style="padding:32px 36px 12px"><span style="background:#d7f783;padding:5px 12px;font-size:13px;font-weight:800">${i < 5 ? '✦' : '＋'} ${label}</span></td></tr>` : '';
     const points = lead ? g.points.map((p: string) => `<p style="font-size:14px;color:#4d574c;line-height:1.8">• ${escape(p)}</p>`).join('') : '';
     const why = lead && g.why ? `<p style="padding:12px 14px;border-left:3px solid #a6ca58;background:#f6f9ee;font-size:14px;line-height:1.8"><strong>为什么值得关注</strong><br>${escape(g.why)}</p>` : '';

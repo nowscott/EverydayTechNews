@@ -1,6 +1,6 @@
 import { mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { Store, files } from './store.ts';
-import { atomic, read, pyjson, digest, policy, trial, active, stamp, day, localParts, at, generationDeadline, trialDeadline, RECIPIENT, type Row } from './core.ts';
+import { atomic, read, pyjson, digest, policy, trial, active, stamp, day, localParts, at, generationDeadline, trialDeadline, RECIPIENT, readingLength, LONG_READ_MINIMUM, type Row } from './core.ts';
 import { preferences, VERSION } from './ranking.ts';
 import { duplicate, select, editionOrder } from './editor.ts';
 import { pricingDeadline, cacheKey, paidRequest, validate, inspectRules, gate, type PaidDependencies } from './model.ts';
@@ -48,14 +48,16 @@ export function candidates(store: Store, cutoff: string, target = Number.MAX_SAF
     // 已有未过审草稿的文章必须继续留在候选池：它等待的是逐条审核，不是被过滤掉。
     articles.push(a);
   }
-  const [chosen, rejected] = select(articles, cutoff, false, target, minimum); const approved: Row[] = [];
+  const [chosen, rejected] = select(articles, cutoff, false, target, minimum, ['hn_pick']); const approved: Row[] = [];
   // 「HN 精选」一天最多一篇，多出来的候选退回池子留给下一期，不占正刊名额。
   // 质量：分数要高于正刊门槛；去重：同一链接永不复用，同一站点 14 天内不再出现。
   const usedPicks = (() => { try { return (read(store.root + '/durable/hn-picks.json').picks ?? []) as Row[]; } catch { return [] as Row[]; } })();
   const hostOf = (a: Row) => String(a.publisher_host ?? (() => { try { return new URL(a.url).hostname; } catch { return ''; } })());
   const replayed = (a: Row) => usedPicks.some(p => p.url === a.url || (p.host === hostOf(a) && Date.now() - Date.parse(p.date) < 14 * 86400000));
   const fresh = chosen.filter(a => a.column === 'hn_pick')
-    .filter(a => { if ((a.ranking?.score ?? 0) < 62) { rejected.push({ id: a.id, content_fingerprint: a.content_fingerprint, title: a.title, reason: 'column_quality' }); return false; }
+    .filter(a => {
+      // 专栏是长文专栏：正文不足长文门槛的短记、产品页一律不选，宁可当天空缺。
+      if (readingLength(a.text) < LONG_READ_MINIMUM) { rejected.push({ id: a.id, content_fingerprint: a.content_fingerprint, title: a.title, reason: 'column_long_read_required' }); return false; }
       if (replayed(a)) { rejected.push({ id: a.id, content_fingerprint: a.content_fingerprint, title: a.title, reason: 'column_repeat' }); return false; } return true; })
     .sort((x, y) => Number(y.community_score ?? 0) - Number(x.community_score ?? 0));
   const picks = fresh;

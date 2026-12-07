@@ -36,6 +36,15 @@ export function stamp(now = new Date()): string {
   return new Date(now.getTime() + 8 * 3600000).toISOString().replace(/\.000Z$/, '+08:00').replace('Z', '000+08:00');
 }
 export const day = (d = new Date()) => stamp(d).slice(0, 10);
+
+/** 「长文」判据：中日韩字符按字计，其余按词计。用来把真正的长文和两三百字的小短文分开。 */
+export const LONG_READ_MINIMUM = 700;
+export function readingLength(text: string): number {
+  const plain = String(text ?? '');
+  const cjk = (plain.match(/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
+  const words = (plain.replace(/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/g, ' ').match(/[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*/g) ?? []).length;
+  return cjk + words;
+}
 export const localParts = (d = new Date()) => ({ hour: Number(stamp(d).slice(11, 13)), minute: Number(stamp(d).slice(14, 16)) });
 export const at = (date: string, time: string) => new Date(`${date}T${time}+08:00`);
 /** 下一期早报的生成截止 06:15：06:15 之前算当天，之后（含 23:00 夜间写稿）算次日。 */
