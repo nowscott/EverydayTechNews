@@ -80,7 +80,7 @@ trial.json默认enabled/model_enabled/delivery_enabled/production_enabled全部f
 
 paid_request是唯一模型POST；写作、翻译、已知费用修复都走同处。试验任意时段授权必须来自有限期trial；默认生产门禁05:00～06:15，06:12起不收新请求，客户端总deadline90秒。每次请求重新核对官方规则、模型价格、有效期、配置、时间、缓存及预算；远端预留保存后再次检查时间。客户端不能保证服务端实际计费时间。
 
-[DeepSeek官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)于2026-10-18再次实取：deepseek-flash / DeepSeek-V4.1-Flash-1017，空闲每百万输入未命中1元、命中0.02元、输出4元；工作日09:00～12:00、14:00～18:00为高峰，法定节假日除外，价格翻倍。测试保守预留，不推测节假日折扣。policy有效期至2026-10-26 00:00；规则无法确认、变化或过期暂停。不升级更贵模型、不使用Search/Fetch。
+[DeepSeek官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)于2026-10-18再次实取：deepseek-flash / DeepSeek-V4.1-Flash-1017；2026-12-19复核：模型版本更新为 DeepSeek-V4.1-Flash-1214，价格与时段规则不变，空闲每百万输入未命中1元、命中0.02元、输出4元；工作日09:00～12:00、14:00～18:00为高峰，法定节假日除外，价格翻倍。测试保守预留，不推测节假日折扣。policy有效期至2026-10-26 00:00；规则无法确认、变化或过期暂停。不升级更贵模型、不使用Search/Fetch。
 
 每条假设4000输入＋1000输出，无缓存：20条约0.16元，32候选约0.256元，高峰翻倍；全部三次尝试约1.536元。正文长度和修复会改变实际费用，每日默认2元预留上限，七天14元。SMTP、Actions、存储费用另计，不是固定包价。
 
